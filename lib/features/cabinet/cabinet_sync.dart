@@ -511,6 +511,60 @@ List<PickedItem> moveWall(List<PickedItem> picked, String wall,
   return out;
 }
 
+// ── 從「目錄」打開挑選頁：帶入目前已選的櫃子，加入後整份取代 ─────────────
+
+/// 目錄一個品號只有一列。同品號只出現一次的已選項目帶進目錄（[items]，給網頁 preselect）；
+/// 同品號有好幾項（不同牆或不同規格）的帶進去會被合成一列，所以留在 [kept] 不動。
+({List<Map<String, dynamic>> items, List<PickedItem> kept}) catalogPreselect(
+    List<PickedItem> picked) {
+  final count = <String, int>{};
+  for (final p in picked) {
+    final k = p.productNo.toUpperCase();
+    count[k] = (count[k] ?? 0) + 1;
+  }
+  final items = <Map<String, dynamic>>[];
+  final kept = <PickedItem>[];
+  for (final p in picked) {
+    if (count[p.productNo.toUpperCase()]! > 1) {
+      kept.add(p);
+    } else {
+      items.add({
+        'productNo': p.productNo,
+        'quantity': p.quantity,
+        'specs': p.specs,
+        if (p.wall != null) 'wall': p.wall,
+      });
+    }
+  }
+  return (items: items, kept: kept);
+}
+
+/// 目錄按「加入」回來的清單（[result]）取代帶進去的那些；[kept] 原樣保留。
+/// 沒改到的（同品號、同規格、同一面牆）沿用原本那一項，只更新數量，
+/// 網站核對過的實際值不會掉、背景頁不用重算。
+List<PickedItem> applyCatalogResult({
+  required List<PickedItem> before,
+  required List<PickedItem> kept,
+  required List<PickedItem> result,
+}) {
+  final out = <PickedItem>[];
+  void add(PickedItem it) {
+    final i = out.indexWhere((x) => x.sameAs(it));
+    if (i >= 0) {
+      out[i] = out[i].withQuantity(out[i].quantity + it.quantity);
+    } else {
+      out.add(it);
+    }
+  }
+
+  kept.forEach(add);
+  for (final r in result) {
+    final prev = before.where((p) => !kept.contains(p) && p.sameAs(r)).firstOrNull;
+    add(prev == null ? r : prev.withQuantity(r.quantity));
+  }
+  return out;
+}
+
 /// 這張訂單（quick_order 的 cabinets）跟背景配置頁算好的已選清單是不是同一份：
 /// 品號、數量一樣，訂單上寫的每個規格都跟網站核對過的值一樣，而且全部放同一面牆
 /// （quick_order 一次只建一面牆）。一樣的話，確認建立後背景頁可以直接把算好的櫃子

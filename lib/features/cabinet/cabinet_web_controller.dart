@@ -711,7 +711,8 @@ class CabinetWebController extends ChangeNotifier {
   /// 等網頁把 window.cabinetBridge 掛上來（使用者手動登入的話可能要等很久）
   Future<void> _waitForBridge() async {
     final token = ++_bridgeWaitToken;
-    final deadline = DateTime.now().add(const Duration(minutes: 5));
+    final started = DateTime.now();
+    final deadline = started.add(const Duration(minutes: 5));
     while (token == _bridgeWaitToken && DateTime.now().isBefore(deadline)) {
       final t = transport;
       if (t == null) return;
@@ -724,6 +725,7 @@ class CabinetWebController extends ChangeNotifier {
           if (ready['ok'] == true) {
             mark('網頁就緒');
             pageReady = true;
+            if (error == noBridgeMessage) error = null;
             final order = _orderToLoad;
             if (editMode && order != null) {
               final r = await call('loadOrder', [order]);
@@ -760,10 +762,23 @@ class CabinetWebController extends ChangeNotifier {
           }
           return;
         }
+        // 已經登入、頁面也載完一段時間了還是沒有橋接：網站多半是沒有 App 橋接的版本
+        // （例如被別的分支蓋掉）。回報錯誤讓畫面顯示「無法試算」，不要一直卡在試算中；
+        // 之後橋接真的掛上來（ready）會清掉這個錯誤。
+        if (error == null &&
+            DateTime.now().isAfter(started.add(_noBridgeAfter)) &&
+            await t.hasSession()) {
+          mark('等了 ${_noBridgeAfter.inSeconds} 秒還沒有橋接');
+          error = noBridgeMessage;
+          notifyListeners();
+        }
       } catch (_) {}
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
   }
+
+  static const noBridgeMessage = '網站沒有 App 用的程式（網站可能還不是最新版），無法試算與存檔';
+  static const _noBridgeAfter = Duration(seconds: 60);
 
   /// 網頁事件（原生：JS handler；Chrome：postMessage）
   void onBridgeEvent(Map<String, dynamic> payload) {

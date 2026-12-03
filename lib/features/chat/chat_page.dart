@@ -732,6 +732,30 @@ class _ChatPageState extends State<ChatPage> {
     _syncPickedToConfig();
   }
 
+  /// 使用者按「目錄」：已選的櫃子先帶進去（停在挑產品那一步），可以增減、刪除，
+  /// 按「加入」後整份取代已選清單。同品號分成好幾項的（不同牆／規格）不帶進去、原樣保留。
+  /// AI 要使用者挑選時還是走 [_openPicker]（新選的接在後面）。
+  Future<void> _openCatalog() async {
+    if (_picked.isEmpty) return _openPicker();
+    final before = List<PickedItem>.of(_picked);
+    final pre = catalogPreselect(before);
+    final items = await _pickWithCollapse(
+      preselect: pre.items.isEmpty
+          ? null
+          : {'items': pre.items, 'autoAdd': false, 'step': 'pick'},
+    );
+    if (!mounted || items == null || items.isEmpty) return;
+    setState(() {
+      final next =
+          applyCatalogResult(before: before, kept: pre.kept, result: items);
+      _picked
+        ..clear()
+        ..addAll(next);
+      _pickedExpanded = true;
+    });
+    _syncPickedToConfig();
+  }
+
   Timer? _testInputTimer; // 除錯版的測試輸入口（見 debug_test_input.dart）
 
   /// 已選的櫃子有變動：配置頁開著的話同步進去（沒開就什麼都不做），
@@ -771,9 +795,13 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   /// 標題列要顯示的報價狀態：busy＝試算中；price＝金額（資料齊全且是目前這份清單才有）
-  ({num? price, bool busy}) get _quoteView {
-    if (_picked.isEmpty) return (price: null, busy: false);
+  ({num? price, bool busy, bool failed}) get _quoteView {
+    if (_picked.isEmpty) return (price: null, busy: false, failed: false);
     final working = _quote.syncBusy;
+    // 背景頁出錯（例如網站還不是有 App 橋接的版本）：顯示「無法試算」，不要一直卡在試算中
+    if (!working && _quote.error != null) {
+      return (price: null, busy: false, failed: true);
+    }
     final fresh = _quoteSig == pickedSignature(_picked);
     final price = _quote.price;
     final ok = !working &&
@@ -781,7 +809,11 @@ class _ChatPageState extends State<ChatPage> {
         _picked.every((p) => p.verified) &&
         price != null &&
         price > 0;
-    return (price: ok ? price : null, busy: working || (!fresh && _quote.isOpen && _quote.error == null));
+    return (
+      price: ok ? price : null,
+      busy: working || (!fresh && _quote.isOpen && _quote.error == null),
+      failed: false,
+    );
   }
 
   /// 開挑選網頁。網頁開著時把下面「已選品項」縮成一條，讓上面的網頁視窗有更多空間；
@@ -1501,8 +1533,9 @@ class _ChatPageState extends State<ChatPage> {
               onEditPicked: (p) => unawaited(_editPicked(p)),
               pickedPrice: _quoteView.price,
               pickedBusy: _quoteView.busy,
+              pickedFailed: _quoteView.failed,
               pickedSent: _picked.isNotEmpty && !_pickedUnsent,
-              onPick: () => _openPicker(),
+              onPick: () => _openCatalog(),
               onSendPicked: () => _send(''),
             onEditMessage: (m) => unawaited(_chooseEditMode(m)),
             editingText:
@@ -1577,8 +1610,9 @@ class _ChatPageState extends State<ChatPage> {
                 onEditPicked: (p) => unawaited(_editPicked(p)),
                 pickedPrice: _quoteView.price,
                 pickedBusy: _quoteView.busy,
+                pickedFailed: _quoteView.failed,
                 pickedSent: _picked.isNotEmpty && !_pickedUnsent,
-                onPick: () => _openPicker(),
+                onPick: () => _openCatalog(),
                 onRemovePicked: (p) {
                   setState(() => _picked.remove(p));
                   _syncPickedToConfig();
@@ -3115,6 +3149,7 @@ class _PickedPanel extends StatelessWidget {
   final void Function(PickedItem)? onEdit; // 點卡片 → 開網頁編輯規格
   final num? price; // 網站算出的總價（資料齊全才有，沒有就不顯示金額）
   final bool busy; // 正在跟網站核對預設值、算價
+  final bool failed; // 背景頁出錯、算不出來（顯示「無法試算」）
   final bool sent; // 這份清單已經送給 AI（之後有變動才會再送）
 
   const _PickedPanel({
@@ -3127,6 +3162,7 @@ class _PickedPanel extends StatelessWidget {
     this.onEdit,
     this.price,
     this.busy = false,
+    this.failed = false,
     this.sent = false,
   });
 
@@ -3179,6 +3215,11 @@ class _PickedPanel extends StatelessWidget {
                         TextSpan(
                           text: '　試算中…',
                           style: TextStyle(fontSize: 12.5, color: cs.outline),
+                        )
+                      else if (failed)
+                        TextSpan(
+                          text: '　無法試算',
+                          style: TextStyle(fontSize: 12.5, color: cs.error),
                         )
                       else if (price != null)
                         TextSpan(
@@ -3262,6 +3303,7 @@ class _InputBar extends StatelessWidget {
   final void Function(PickedItem) onEditPicked; // 點已選的櫃子 → 開網頁編輯規格
   final num? pickedPrice; // 已選櫃子的總價（網站算的，資料齊全才有）
   final bool pickedBusy; // 正在試算
+  final bool pickedFailed; // 算不出來（背景頁出錯）
   final bool pickedSent; // 已選清單已經送給 AI、沒有新的變動
   final VoidCallback onPick;
   final void Function(PickedItem) onRemovePicked;
@@ -3285,6 +3327,7 @@ class _InputBar extends StatelessWidget {
     required this.onEditPicked,
     this.pickedPrice,
     this.pickedBusy = false,
+    this.pickedFailed = false,
     this.pickedSent = false,
     required this.onPick,
     required this.onRemovePicked,
@@ -3367,6 +3410,7 @@ class _InputBar extends StatelessWidget {
               onEdit: onEditPicked,
               price: pickedPrice,
               busy: pickedBusy,
+              failed: pickedFailed,
               sent: pickedSent,
             ),
           // 沒有說出品號時，可以自己從目錄挑
@@ -3507,6 +3551,7 @@ class _SimpleVoiceView extends StatefulWidget {
   final void Function(PickedItem)? onEditPicked; // 點已選的櫃子 → 開網頁編輯規格
   final num? pickedPrice; // 已選櫃子的總價（網站算的，資料齊全才有）
   final bool pickedBusy; // 正在試算
+  final bool pickedFailed; // 算不出來（背景頁出錯）
   final bool pickedSent; // 已選清單已經送給 AI、沒有新的變動（不用再顯示「送出」）
   final VoidCallback onPick, onSendPicked;
   final void Function(PickedItem) onRemovePicked;
@@ -3549,6 +3594,7 @@ class _SimpleVoiceView extends StatefulWidget {
     this.onEditPicked,
     this.pickedPrice,
     this.pickedBusy = false,
+    this.pickedFailed = false,
     this.pickedSent = false,
     required this.onPick,
     required this.onSendPicked,
@@ -3636,6 +3682,7 @@ class _SimpleVoiceViewState extends State<_SimpleVoiceView>
             onEdit: widget.onEditPicked,
             price: widget.pickedPrice,
             busy: widget.pickedBusy,
+            failed: widget.pickedFailed,
           ),
         // 新版面的「目錄」在底部按鈕列，這一排只有傳統版面需要
         if (catalogRow)
