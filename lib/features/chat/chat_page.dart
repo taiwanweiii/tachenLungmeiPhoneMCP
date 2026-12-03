@@ -16,6 +16,8 @@ import '../../models/reasoning_trace.dart';
 import '../../core/utils/link_launcher.dart';
 import 'debug_test_input.dart';
 import '../cabinet/cabinet_sync.dart';
+import '../cabinet/case_wall.dart';
+import '../cabinet/case_wall_picker.dart';
 import '../cabinet/wall.dart';
 import '../../services/web_session.dart';
 import '../cabinet/cabinet_web_controller.dart';
@@ -581,6 +583,9 @@ class _ChatPageState extends State<ChatPage> {
     return orderMatchesPicked(cabs, _picked);
   }
 
+  /// 最近一次建單存檔的案件與牆面
+  ({String caseNo, String roomId, String closetId})? _lastCaseWall;
+
   /// [direct]：背景頁已經算好這張訂單，先試直接存（幾秒）；還沒寫進資料庫就停了才改走重新載入
   Future<void> _autoSaveCabinets(List<({String label, String url})> links,
       {bool direct = false}) async {
@@ -613,6 +618,11 @@ class _ChatPageState extends State<ChatPage> {
       }
       r ??= await flow.autoSave(l.url, bg);
       if (r == null) continue;
+      // 記下這張單的空間／牆面：AI 之後說要看「這張單」的畫面只帶案號時，打開同一面牆
+      final at = CabinetDraftFlow.parseLink(l.url);
+      if (at != null) {
+        _lastCaseWall = (caseNo: at.caseNo, roomId: at.roomId, closetId: at.closetId);
+      }
       if (r.ok) {
         lines.add('✅ ${l.label}：已存進案件'
             '${r.price != null ? '，NT\$ ${_PickedPanel._money(r.price!)}' : ''}');
@@ -920,6 +930,14 @@ class _ChatPageState extends State<ChatPage> {
   /// 打開系統櫃配置網頁（已選的櫃子一起帶進去），並收起螢幕鍵盤（不然會擋住網頁）。
   /// 是否要開由 AI 決定，這裡只負責執行。
   void _openConfigByAi() {
+    // AI 帶了案號：使用者要看某個既有案件（例如剛建立的這張單），打開那個案件的配置畫面
+    final oc = _chat.lastOpenCase;
+    if (oc != null) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+      unawaited(_openCaseView(oc));
+      return;
+    }
     // AI 要把已選的櫃子換牆（「移到右邊」）：先改已選清單，再開畫面重新擺放
     // 一輪可能有好幾個動作（每個櫃子各一面牆／各一個順序），依序套用
     final moves = List<Map<String, String?>>.of(_chat.lastMoves);
@@ -947,6 +965,35 @@ class _ChatPageState extends State<ChatPage> {
     FocusManager.instance.primaryFocus?.unfocus();
     SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
     _openCabinetConfig();
+  }
+
+  /// 打開既有案件的配置畫面。伺服器回了案件的牆面清單（[oc.walls]，已依 AI 指定的空間／牆面篩過）：
+  /// 只有一面就直接開，好幾面就跳出選單讓使用者點。舊版伺服器沒有清單：
+  /// 用 AI 給的空間／牆面，沒給的話是剛建的那張單就開同一面牆，否則開第一個（A／1）。
+  Future<void> _openCaseView(
+      ({String caseNo, String? roomId, String? closetId, List<CaseWall> walls}) oc) async {
+    final web = GetIt.instance<CabinetWebController>();
+    final last = _lastCaseWall;
+    final same = last != null && last.caseNo.toUpperCase() == oc.caseNo.toUpperCase();
+    if (oc.walls.isNotEmpty) {
+      var pick = oc.walls.length == 1 ? oc.walls.first : null;
+      if (pick == null) {
+        final current = same
+            ? oc.walls
+                .where((w) => w.roomId == last.roomId && w.closetId == last.closetId)
+                .firstOrNull
+            : null;
+        pick = await showCaseWallPicker(context,
+            caseNo: oc.caseNo, walls: oc.walls, current: current);
+        if (!mounted || pick == null) return; // 關掉選單＝不開
+      }
+      await web.openCase(oc.caseNo, roomId: pick.roomId, closetId: pick.closetId);
+      return;
+    }
+    final roomId = oc.roomId ?? (same ? last.roomId : 'A');
+    final closetId = oc.closetId ??
+        (same && (oc.roomId == null || oc.roomId == last.roomId) ? last.closetId : '1');
+    await web.openCase(oc.caseNo, roomId: roomId, closetId: closetId);
   }
 
   /// 打開系統櫃配置畫面：已選的櫃子一起帶進去，對話裡的客戶名稱預填到「建立詢單」

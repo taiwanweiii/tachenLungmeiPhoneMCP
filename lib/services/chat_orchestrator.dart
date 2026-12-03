@@ -5,6 +5,7 @@ import '../models/mcp_models.dart';
 import '../models/skill_model.dart';
 import '../models/reasoning_trace.dart';
 import '../core/utils/link_launcher.dart';
+import '../features/cabinet/case_wall.dart';
 import '../features/cabinet/wall.dart';
 import 'mcp_client_service.dart';
 import 'ollama_service.dart';
@@ -359,6 +360,39 @@ class ChatOrchestrator {
   final List<Map<String, String?>> _lastMoves = [];
   List<Map<String, String?>> get lastMoves => List.unmodifiable(_lastMoves);
 
+  /// open_config_view 帶了 caseNo：使用者要看某個既有案件（例如剛建立的這張單）的畫面。
+  /// 聊天頁改成打開那個案件的配置畫面（不是新案件）。沒帶就是 null。
+  ({String caseNo, String? roomId, String? closetId, List<CaseWall> walls})? _lastOpenCase;
+  ({String caseNo, String? roomId, String? closetId, List<CaseWall> walls})? get lastOpenCase =>
+      _lastOpenCase;
+
+  /// open_config_view 帶 caseNo 時，伺服器在結果最後一行附上案件的牆面清單：
+  /// `[case-walls] {"caseNo":"…","walls":[{roomId,roomName,closetId,closetName}…]}`。
+  /// 舊版伺服器沒有這一行，回傳空清單。
+  @visibleForTesting
+  static List<CaseWall> parseCaseWalls(String text) {
+    const tag = '[case-walls]';
+    final i = text.lastIndexOf(tag);
+    if (i < 0) return const [];
+    try {
+      final data = jsonDecode(text.substring(i + tag.length).trim());
+      final walls = data is Map ? data['walls'] : null;
+      if (walls is! List) return const [];
+      return [
+        for (final w in walls)
+          if (w is Map && '${w['roomId'] ?? ''}'.isNotEmpty && '${w['closetId'] ?? ''}'.isNotEmpty)
+            CaseWall(
+              roomId: '${w['roomId']}',
+              roomName: '${w['roomName'] ?? ''}',
+              closetId: '${w['closetId']}',
+              closetName: '${w['closetName'] ?? ''}',
+            ),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
   /// 模型呼叫挑選工具時帶的「預先選好」內容（產品、數量、使用者已說的規格，或分不出來的候選）。
   /// 沒帶就是 null（畫面完整顯示目錄讓使用者自己選）。
   Map<String, dynamic>? _lastPickPreselect;
@@ -454,6 +488,7 @@ class ChatOrchestrator {
     _lastPickRequested = false;
     _lastOpenConfigRequested = false;
     _lastMoves.clear();
+    _lastOpenCase = null;
     _lastPickPreselect = null;
     _lastSearchNos = null;
     final trace = _trace = ReasoningTrace();
@@ -658,6 +693,24 @@ class ChatOrchestrator {
             }
             if (fn.name == 'open_config_view' && result?.isError != true) {
               _lastOpenConfigRequested = true;
+              String? opt(String k) {
+                final v = '${callArgs[k] ?? ''}'.trim();
+                return v.isEmpty ? null : v;
+              }
+
+              // 案號跟伺服器一樣去空白、轉大寫（「261100 Y」→「261100Y」）
+              final caseNo = opt('caseNo')?.replaceAll(RegExp(r'\s'), '').toUpperCase();
+              if (caseNo != null) {
+                _lastOpenCase = (
+                  caseNo: caseNo,
+                  roomId: opt('roomId'),
+                  closetId: opt('closetId'),
+                  walls: parseCaseWalls((result?.content ?? <ToolContent>[])
+                      .where((c) => c.type == 'text')
+                      .map((c) => c.text ?? '')
+                      .join('\n')),
+                );
+              }
               final mw = normalizeWall(callArgs['wall']);
               final no = '${callArgs['productNo'] ?? ''}'.trim();
               final pos = int.tryParse('${callArgs['position'] ?? ''}');
@@ -672,7 +725,9 @@ class ChatOrchestrator {
                 });
               }
               _t(TraceKind.answer, '要在使用者畫面打開系統櫃配置',
-                  detail: '聊天頁會打開系統櫃配置網頁、帶入已選的櫃子，並收起鍵盤');
+                  detail: _lastOpenCase != null
+                      ? '聊天頁會打開案件 ${_lastOpenCase!.caseNo} 的配置畫面，並收起鍵盤'
+                      : '聊天頁會打開系統櫃配置網頁、帶入已選的櫃子，並收起鍵盤');
             }
             if (fn.name == 'pick_product' && result?.isError != true) {
               _lastPickRequested = true;
