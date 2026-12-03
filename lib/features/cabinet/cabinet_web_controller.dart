@@ -473,6 +473,39 @@ class CabinetWebController extends ChangeNotifier {
   Future<Map<String, dynamic>> waitSettled() =>
       _readSettledState(expectCabinets: true);
 
+  // ── 背景頁叫到最上面給使用者看（看還沒存的暫存修改）──
+  /// 背景頁現在是不是顯示在最上面（只有背景頁用）
+  bool shown = false;
+
+  /// 顯示時上方標題列的文字
+  String shownTitle = '';
+  Completer<void>? _shownDone;
+
+  /// 把背景頁叫到最上面顯示（不重新載入，看到的就是目前暫存的樣子），使用者按返回後才結束
+  Future<void> showUntilClosed(String title) {
+    if (!background || !isOpen) return Future.value();
+    if (shown) return _shownDone?.future ?? Future.value();
+    shown = true;
+    shownTitle = title;
+    final done = _shownDone = Completer<void>();
+    notifyListeners();
+    return done.future;
+  }
+
+  /// 收回背景（回到看不見的狀態）
+  void hideShown() {
+    if (!shown) return;
+    shown = false;
+    notifyListeners();
+    final done = _shownDone;
+    _shownDone = null;
+    if (done != null && !done.isCompleted) done.complete();
+  }
+
+  /// 讀網頁狀態；[expectCabinets] 時等到有價格、讀得到規格值（最多約 60 秒），空牆面就直接讀
+  Future<Map<String, dynamic>> settledState({bool expectCabinets = true}) =>
+      _readSettledState(expectCabinets: expectCabinets);
+
   /// 每次把已選清單灌進配置頁、並讀回網頁狀態之後呼叫：
   /// (灌進去的清單, 網頁每顆櫃子對應哪個品項, 網頁現在的櫃子與實際規格值)
   void Function(List<PickedItem> synced, Map<String, PickedItem> sources,
@@ -638,6 +671,7 @@ class CabinetWebController extends ChangeNotifier {
     _bgLatest = null;
     _baseline = {};
     _sources = {};
+    if (shown) hideShown();
     mode = CabinetPanelMode.hidden;
     transport = null;
     pageReady = false;

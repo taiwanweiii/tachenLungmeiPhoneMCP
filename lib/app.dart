@@ -26,17 +26,27 @@ class CurtainMcpApp extends ConsumerWidget {
       darkTheme: AppStyle.theme(baseTheme(Brightness.dark)),
       themeMode: AppStyle.themeMode,
       // 系統櫃網頁的浮動視窗放在所有頁面之上，切換頁面時不會被關掉
-      builder: (context, child) => Stack(
-        children: [
-          // 背景報價頁放在最底層：網頁正常執行，但被上面不透明的頁面蓋住，使用者看不到
-          // （Android 的原生網頁元件不吃 Opacity，只能靠蓋住）
-          CabinetBackgroundHost(
-              controller:
-                  GetIt.instance<CabinetWebController>(instanceName: 'quote')),
-          if (child != null) child,
-          CabinetOverlay(controller: GetIt.instance<CabinetWebController>()),
-        ],
-      ),
+      builder: (context, child) {
+        final quote = GetIt.instance<CabinetWebController>(instanceName: 'quote');
+        return ListenableBuilder(
+          listenable: quote,
+          builder: (context, _) {
+            // 背景報價頁平常放在最底層：網頁正常執行，但被上面不透明的頁面蓋住，使用者看不到
+            // （Android 的原生網頁元件不吃 Opacity，只能靠蓋住）。
+            // 要給使用者看案件的暫存畫面時（quote.shown）改放最上層。三層都有 key，
+            // 換順序只是移動、不會重建，網頁不會重新載入
+            final bg = CabinetBackgroundHost(key: const ValueKey('bg-host'), controller: quote);
+            final app = KeyedSubtree(
+                key: const ValueKey('app'), child: child ?? const SizedBox.shrink());
+            final overlay = CabinetOverlay(
+                key: const ValueKey('overlay'),
+                controller: GetIt.instance<CabinetWebController>());
+            return Stack(
+              children: quote.shown ? [app, overlay, bg] : [bg, app, overlay],
+            );
+          },
+        );
+      },
       initialRoute: '/',
       routes: {
         '/':         (_) => const SplashPage(),

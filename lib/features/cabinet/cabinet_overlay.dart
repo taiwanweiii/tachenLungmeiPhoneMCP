@@ -51,16 +51,65 @@ class CabinetBackgroundHost extends StatelessWidget {
         if (controller.targetUri == null || !controller.isOpen) {
           return const SizedBox.shrink();
         }
+        // 叫到最上面給使用者看（controller.shown）：鋪滿畫面、上面一條標題列（返回），網頁可以操作。
+        // 兩種狀態的 widget 結構一樣（只改位置、大小和能不能點），網頁不會重新載入，看到的就是目前暫存的樣子。
+        final shown = controller.shown;
+        final media = MediaQuery.of(context);
+        final barTop = media.padding.top;
+        const barH = 52.0;
+        final cs = Theme.of(context).colorScheme;
         return Positioned(
           left: 0,
           bottom: 0,
-          width: 360,
-          height: 640,
+          width: shown ? media.size.width : 360,
+          height: shown ? media.size.height : 640,
           child: IgnorePointer(
-            child: KeyedSubtree(
-              key: controller.webKey,
-              child: _Web(controller: controller),
-            ),
+            ignoring: !shown,
+            child: Stack(children: [
+              Positioned(
+                left: 0,
+                right: 0,
+                top: shown ? barTop + barH : 0,
+                bottom: 0,
+                child: KeyedSubtree(
+                  key: controller.webKey,
+                  child: _Web(controller: controller),
+                ),
+              ),
+              if (shown)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  height: barTop + barH,
+                  child: Material(
+                    color: cs.surface,
+                    elevation: 2,
+                    child: Padding(
+                      padding: EdgeInsets.only(top: barTop),
+                      child: Row(children: [
+                        IconButton(
+                          tooltip: '返回',
+                          icon: const Icon(Icons.arrow_back),
+                          onPressed: controller.hideShown,
+                        ),
+                        Expanded(
+                          child: Text(
+                            controller.shownTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: controller.hideShown,
+                          child: const Text('完成'),
+                        ),
+                      ]),
+                    ),
+                  ),
+                ),
+            ]),
           ),
         );
       },

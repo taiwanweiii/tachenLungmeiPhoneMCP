@@ -17,6 +17,8 @@ import '../../core/utils/link_launcher.dart';
 import 'debug_test_input.dart';
 import '../cabinet/cabinet_sync.dart';
 import '../cabinet/case_wall.dart';
+import '../cabinet/case_edit.dart';
+import '../cabinet/case_panel.dart';
 import '../cabinet/case_wall_picker.dart';
 import '../cabinet/wall.dart';
 import '../../services/web_session.dart';
@@ -245,9 +247,11 @@ class _ChatPageState extends State<ChatPage> {
         _isLoading = false;
       });
       _scrollToBottom();
-      // AI 要使用者從目錄挑選櫃子
+      // AI 認得的櫃子直接加進已選；分不出來的才跳目錄讓使用者選
+      unawaited(_addPickedByAi());
       if (_chat.lastPickRequested) _openPicker(preselect: _chat.lastPickPreselect);
       // AI 判斷使用者想看畫面／介面
+      unawaited(_afterReplyCase());
       if (_chat.lastOpenConfigRequested) _openConfigByAi();
       // 使用者用說的確認建立：照畫面上的摘要正式建立
       if (_chat.lastConfirmRequested) unawaited(_confirmOrder(spoken: true));
@@ -546,6 +550,7 @@ class _ChatPageState extends State<ChatPage> {
         if (!content.startsWith('⚠️')) {
           _picked.clear();
           _sentPickedSig = '';
+          _chat.forgetOrderCustomer(); // 下一張新案件不要顯示這位客戶
         }
       });
       if (autoSave) {
@@ -588,6 +593,16 @@ class _ChatPageState extends State<ChatPage> {
 
   /// [direct]：背景頁已經算好這張訂單，先試直接存（幾秒）；還沒寫進資料庫就停了才改走重新載入
   Future<void> _autoSaveCabinets(List<({String label, String url})> links,
+      {bool direct = false}) async {
+    _autoSaving = true;
+    try {
+      await _autoSaveCabinetsInner(links, direct: direct);
+    } finally {
+      _autoSaving = false;
+    }
+  }
+
+  Future<void> _autoSaveCabinetsInner(List<({String label, String url})> links,
       {bool direct = false}) async {
     final targets = [
       for (final l in links)
@@ -726,6 +741,7 @@ class _ChatPageState extends State<ChatPage> {
   /// 彈出產品挑選畫面。聊天模式：選的櫃子變成輸入列上的標籤，讓使用者確認後再送出；
   /// 簡易模式（單手語音操作）：直接當成使用者說的話送出。
   Future<void> _openPicker({Map<String, dynamic>? preselect}) async {
+    if (_case != null && !await _confirmCaseUnsaved('回到新案件挑櫃子')) return;
     final items = await _pickWithCollapse(preselect: preselect);
     if (!mounted || items == null || items.isEmpty) return;
     setState(() {
@@ -746,6 +762,11 @@ class _ChatPageState extends State<ChatPage> {
   /// 按「加入」後整份取代已選清單。同品號分成好幾項的（不同牆／規格）不帶進去、原樣保留。
   /// AI 要使用者挑選時還是走 [_openPicker]（新選的接在後面）。
   Future<void> _openCatalog() async {
+    // 正在看某個案件：設計狀態就是在這面牆新增櫃子；只能查看的話先離開案件、回到新案件挑櫃子
+    if (_case != null) {
+      if (_case!.editable) return _caseAdd();
+      if (!await _leaveCase()) return;
+    }
     if (_picked.isEmpty) return _openPicker();
     final before = List<PickedItem>.of(_picked);
     final pre = catalogPreselect(before);
@@ -766,11 +787,38 @@ class _ChatPageState extends State<ChatPage> {
     _syncPickedToConfig();
   }
 
+  /// AI 認得出來的櫃子（pick_product 的 items）：直接加進已選，不跳畫面。
+  /// 是 AI 自己加的、它已經知道，所以原本沒有沒送出的變動時，這次加的也當作已送出（下一則不用再附清單）；
+  /// 之後背景頁核對出網站預設的規格，會照常再告訴 AI。
+  Future<void> _addPickedByAi() async {
+    final adds = _chat.lastPickAdds;
+    if (adds.isEmpty) return;
+    // 正在看的案件有修改沒存：加新櫃子會回到新案件，先問
+    if (_case != null && !await _confirmCaseUnsaved('回到新案件加櫃子')) return;
+    if (!mounted) return;
+    final wasSent = !_pickedUnsent;
+    setState(() {
+      _pickedExpanded = true;
+      for (final it in adds) {
+        final i = _picked.indexWhere((p) => p.sameAs(it));
+        if (i >= 0) {
+          _picked[i] = _picked[i].withQuantity(_picked[i].quantity + it.quantity);
+        } else {
+          _picked.add(it);
+        }
+      }
+      if (wasSent) _sentPickedSig = pickedSignature(_picked);
+    });
+    _syncPickedToConfig();
+  }
+
   Timer? _testInputTimer; // 除錯版的測試輸入口（見 debug_test_input.dart）
 
   /// 已選的櫃子有變動：配置頁開著的話同步進去（沒開就什麼都不做），
   /// 同時交給看不見的背景配置頁，算網站實際的預設規格值和報價
   void _syncPickedToConfig() {
+    // 已選清單有變動（挑了新櫃子、建單成功清空…）：回到已選櫃子，離開正在看的案件
+    if (_case != null) unawaited(_leaveCase(ask: false, resync: false));
     unawaited(GetIt.instance<CabinetWebController>()
         .syncCabinets(List.of(_picked)));
     unawaited(_quote.syncBackground(List.of(_picked)));
@@ -987,6 +1035,32 @@ class _ChatPageState extends State<ChatPage> {
             caseNo: oc.caseNo, walls: oc.walls, current: current);
         if (!mounted || pick == null) return; // 關掉選單＝不開
       }
+      // 沒限定空間時，伺服器給的是整個案件的牆面：順便進入這個案件（下方顯示它的櫃子）
+      if (oc.roomId == null) {
+        final cur = _case;
+        final customer =
+            cur != null && cur.caseNo.toUpperCase() == oc.caseNo.toUpperCase() ? cur.customer : '';
+        final entered = await _enterCase(
+            LoadedCase(
+                caseNo: oc.caseNo,
+                customer: customer,
+                walls: oc.walls,
+                state: _chat.lastOpenCaseState),
+            wall: pick);
+        if (!entered || !mounted) return; // 有修改沒存、使用者取消
+      } else if (_case != null && _case!.caseNo.toUpperCase() == oc.caseNo.toUpperCase()) {
+        final i = _case!.walls.indexWhere((w) => w.samePlace(pick!));
+        if (i >= 0 && i != _caseWall) {
+          if (!await _confirmCaseUnsaved('換到別面牆') || !mounted) return;
+          setState(() => _caseWall = i);
+          unawaited(_loadCaseWall());
+        }
+      }
+      // 已經在這個案件裡：直接把背景頁（目前暫存的樣子）叫出來看，不另外從資料庫載入
+      if (_case != null && _case!.caseNo.toUpperCase() == oc.caseNo.toUpperCase()) {
+        await _showCaseOnScreen();
+        return;
+      }
       await web.openCase(oc.caseNo, roomId: pick.roomId, closetId: pick.closetId);
       return;
     }
@@ -1034,6 +1108,485 @@ class _ChatPageState extends State<ChatPage> {
 
   /// 「發送到聊天」時放不進去（AI 正在回覆）而暫存的、只給模型看的配置備註；下一次送出時帶上
   String? _pendingAiNote;
+
+  // ── 進入既有案件（查到一張單／打開某個案件）：下方改顯示這個案件的櫃子，離開才恢復已選櫃子 ──
+  // 背景報價頁這時改載入那面牆（已選櫃子先藏起來，不用算），讀出每顆櫃子的規格和價格；
+  // 設計狀態可以在背景頁上改（增刪、改規格），存檔前給使用者看摘要確認，確認後才「更新詢單」寫進資料庫。
+  LoadedCase? _case;
+  int _caseWall = 0;
+  List<CaseRow>? _caseRows; // 背景頁讀到的這面牆（null＝還沒讀到，先顯示資料庫的清單）
+  List<ConfigCabinet> _caseCabs = const [];
+  num? _casePrice;
+  bool _caseLoading = false;
+  String? _caseError;
+  bool _caseDirty = false; // 背景頁上改了還沒存
+  bool _caseBusy = false;
+  int _caseLoadToken = 0;
+  bool _autoSaving = false; // 建單後的自動存檔正在用背景頁，載入案件要等它做完
+
+  CaseWall? get _caseWallNow {
+    final c = _case;
+    if (c == null || c.walls.isEmpty) return null;
+    return c.walls[_caseWall.clamp(0, c.walls.length - 1)];
+  }
+
+  // ── 還沒建單的已選櫃子＝新案件，給一個暫時編號（只在畫面上標示，不送給 AI、不寫資料庫）──
+  // 已選清單從空變成有東西時配一個，清單清空（建單成功、清除對話、全部刪掉）就收回，下一張換新號
+  int _newCaseSeq = 0;
+  String? _newCaseNoCache;
+  String? get _newCaseNo {
+    if (_picked.isEmpty) return _newCaseNoCache = null;
+    return _newCaseNoCache ??= newCaseTempNo(++_newCaseSeq);
+  }
+
+  String? get _newCaseLabel {
+    final no = _newCaseNo;
+    if (no == null) return null;
+    final customer = _chat.lastCustomer;
+    return '新案件（暫編 $no）${customer == null || customer.isEmpty ? '' : '・$customer'}';
+  }
+
+  /// AI 回覆後：查到剛好一張單就進入那個案件，再執行 AI 對案件櫃子的修改
+  Future<void> _afterReplyCase() async {
+    final loaded = _chat.lastLoadedCase;
+    final edits = _chat.lastCaseEdits;
+    if (loaded != null && !await _enterCase(loaded)) return;
+    if (edits.isNotEmpty) await _applyCaseEdits(edits);
+  }
+
+  /// 進入案件（剛建立的那面牆優先顯示）。正在看別的案件、還有修改沒存時先問；使用者取消回傳 false
+  Future<bool> _enterCase(LoadedCase loaded, {CaseWall? wall}) async {
+    final cur = _case;
+    final same = cur != null && cur.caseNo.toUpperCase() == loaded.caseNo.toUpperCase();
+    final last = _lastCaseWall;
+    var idx = -1;
+    if (wall != null) idx = loaded.walls.indexWhere((w) => w.samePlace(wall));
+    if (idx < 0 && same) {
+      final now = _caseWallNow;
+      if (now != null) idx = loaded.walls.indexWhere((w) => w.samePlace(now));
+    }
+    if (idx < 0 && last != null && last.caseNo.toUpperCase() == loaded.caseNo.toUpperCase()) {
+      idx = loaded.walls.indexWhere((w) => w.roomId == last.roomId && w.closetId == last.closetId);
+    }
+    if (idx < 0) idx = 0;
+    final sameWall = same && _caseWallNow != null && idx < loaded.walls.length &&
+        loaded.walls[idx].samePlace(_caseWallNow!);
+    if (cur != null && !sameWall &&
+        !await _confirmCaseUnsaved(same ? '換到別面牆' : '換到案件 ${loaded.caseNo}')) {
+      return false;
+    }
+    if (!mounted) return false;
+    setState(() {
+      _case = same
+          ? LoadedCase(
+              caseNo: loaded.caseNo,
+              customer: loaded.customer.isNotEmpty ? loaded.customer : cur.customer,
+              state: loaded.state.isNotEmpty ? loaded.state : cur.state,
+              walls: loaded.walls,
+            )
+          : loaded;
+      _caseWall = idx;
+    });
+    // 同一張單、同一面牆已經讀過（或正在讀）：不要重讀，免得把還沒存的修改洗掉
+    if (!(sameWall && (_caseRows != null || _caseLoading))) unawaited(_loadCaseWall());
+    return true;
+  }
+
+  /// 背景頁載入目前這面牆，讀出每顆櫃子的規格和價格。[force] 重新載入（放棄修改時）
+  Future<void> _loadCaseWall({bool force = false}) async {
+    final c = _case;
+    final w = _caseWallNow;
+    if (c == null || w == null) return;
+    final token = ++_caseLoadToken;
+    setState(() {
+      _caseLoading = true;
+      _caseError = null;
+      _caseRows = null;
+      _caseCabs = const [];
+      _casePrice = null;
+      _caseDirty = false;
+    });
+    try {
+      // 建單後的自動存檔還在用背景頁：等它做完（最多約 3 分鐘）
+      for (var i = 0; i < 360 && _autoSaving; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      if (token != _caseLoadToken) return;
+      if (force) _quote.close();
+      await _quote.openCase(c.caseNo, roomId: w.roomId, closetId: w.closetId);
+      if (!await _quote.waitUntilReady()) {
+        throw Exception(_quote.error ?? '網頁載入逾時');
+      }
+      final s = await _quote.settledState(expectCabinets: w.cabinets.isNotEmpty);
+      if (token != _caseLoadToken || !mounted) return;
+      _applyCaseState(s);
+    } catch (e) {
+      if (token == _caseLoadToken && mounted) {
+        setState(() => _caseError = '讀不到這面牆的規格與價格（${'$e'.replaceFirst('Exception: ', '')}）');
+      }
+    } finally {
+      if (token == _caseLoadToken && mounted) setState(() => _caseLoading = false);
+    }
+  }
+
+  void _applyCaseState(Map<String, dynamic> s) {
+    if (s['ok'] == false) {
+      setState(() => _caseError = '${s['message'] ?? '讀不到網頁狀態'}');
+      return;
+    }
+    final cabs = parseConfigCabinets(s['cabinets']);
+    final p = s['price'];
+    setState(() {
+      _caseCabs = cabs;
+      _caseRows = [for (final c in cabs) CaseRow.fromConfig(c)];
+      _casePrice = p is num ? p : null;
+    });
+  }
+
+  /// 在背景頁上改一次（新增／刪除／改規格），成功就標記「有修改沒存」並重讀狀態
+  Future<bool> _caseRun(String what, Future<Map<String, dynamic>> Function() op) async {
+    if (_caseBusy || _case == null) return false;
+    setState(() => _caseBusy = true);
+    try {
+      final r = await op();
+      if (r['ok'] != true) {
+        _showSnack('$what失敗：${r['message'] ?? '未知原因'}', isError: true);
+        return false;
+      }
+      _caseDirty = true;
+      final s = await _quote.getState();
+      if (mounted) _applyCaseState(s);
+      return true;
+    } catch (e) {
+      _showSnack('$what失敗：$e', isError: true);
+      return false;
+    } finally {
+      if (mounted) setState(() => _caseBusy = false);
+    }
+  }
+
+  ConfigCabinet? _caseCabOf(CaseRow r) =>
+      _caseCabs.where((c) => c.uuid == r.uuid).firstOrNull;
+
+  Future<void> _caseRemove(CaseRow r) async {
+    if (r.uuid == null) return;
+    await _caseRun('刪除 ${r.productNo}', () => _quote.removeCabinet({'uuid': r.uuid}));
+  }
+
+  Future<void> _caseDuplicate(CaseRow r) async {
+    if (r.uuid == null) return;
+    await _caseRun('複製 ${r.productNo}', () => _quote.duplicateCabinet({'uuid': r.uuid}));
+  }
+
+  /// 改規格：用挑選頁的規格那一步（帶著目前的值），按「加入」後套回這顆櫃子
+  Future<void> _caseEditSpecs(CaseRow r) async {
+    final cab = _caseCabOf(r);
+    if (cab == null) return;
+    final items = await _pickWithCollapse(preselect: {
+      'items': [
+        {'productNo': cab.productNo, 'quantity': 1, 'specs': actualSpecs(cab)},
+      ],
+      'autoAdd': false,
+    });
+    if (!mounted || items == null || items.isEmpty) return;
+    final specs = {...items.first.specs};
+    if (specs.isEmpty) return;
+    await _caseRun('修改 ${cab.productNo} 的規格',
+        () => _quote.updateCabinet({'uuid': cab.uuid}, specsToPatch(specs)));
+  }
+
+  /// 新增：打開目錄挑，選好的加進這面牆
+  Future<void> _caseAdd() async {
+    final items = await _pickWithCollapse();
+    if (!mounted || items == null) return;
+    for (final it in items) {
+      await _caseRun('新增 ${it.productNo}', () => _quote.addCabinet({
+            'productNo': it.productNo,
+            'quantity': it.quantity,
+            ...specsToPatch(it.specs),
+          }));
+    }
+  }
+
+  /// AI 說的修改（edit_case_cabinets），依序在背景頁執行
+  Future<void> _applyCaseEdits(List<Map<String, dynamic>> edits) async {
+    final c = _case;
+    if (c == null) {
+      _showSnack('目前沒有載入案件，請先查詢要修改的那張單', isError: true);
+      return;
+    }
+    if (!c.editable) {
+      _showSnack('案件 ${c.caseNo} 是${c.stateLabel}狀態，只能查看', isError: true);
+      return;
+    }
+    // 還在讀這面牆：等讀完（最多約 2.5 分鐘）
+    for (var i = 0; i < 300 && _caseLoading; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    if (!mounted || _caseRows == null) {
+      _showSnack('這面牆還沒讀完，修改沒有套用', isError: true);
+      return;
+    }
+    for (final e in edits) {
+      final no = '${e['productNo'] ?? ''}';
+      final specs = e['specs'] is Map
+          ? Map<String, dynamic>.from(e['specs'] as Map)
+          : <String, dynamic>{};
+      final caseNo = '${e['caseNo'] ?? ''}';
+      if (caseNo.isNotEmpty && caseNo != c.caseNo.toUpperCase()) {
+        _showSnack('AI 要改的是 $caseNo，不是目前載入的 ${c.caseNo}，已略過', isError: true);
+        continue;
+      }
+      switch (e['action']) {
+        case 'add':
+          await _caseRun('新增 $no', () => _quote.addCabinet({
+                'productNo': no,
+                'quantity': e['quantity'] ?? 1,
+                ...specsToPatch(specs),
+              }));
+        case 'remove':
+          final cab = findCaseCabinet(_caseCabs, no, index: e['index'] as int?);
+          if (cab == null) {
+            _showSnack('這面牆找不到要刪的 $no', isError: true);
+          } else {
+            await _caseRun('刪除 $no', () => _quote.removeCabinet({'uuid': cab.uuid}));
+          }
+        case 'update':
+          final cab = findCaseCabinet(_caseCabs, no, index: e['index'] as int?);
+          if (cab == null) {
+            _showSnack('這面牆找不到要改的 $no', isError: true);
+          } else if (specs.isNotEmpty) {
+            await _caseRun('修改 $no', () => _quote.updateCabinet({'uuid': cab.uuid}, specsToPatch(specs)));
+          }
+        case 'save':
+          await _caseSave();
+        case 'discard':
+          await _loadCaseWall(force: true);
+      }
+    }
+  }
+
+  /// 存檔：先演練（不寫入）拿到新價格，給使用者看摘要；按確認才「更新詢單」寫進資料庫。存好回傳 true
+  Future<bool> _caseSave() async {
+    final c = _case;
+    final w = _caseWallNow;
+    if (c == null || w == null) return false;
+    if (!c.editable) {
+      _showSnack('${c.stateLabel}狀態只能查看，不能存檔', isError: true);
+      return false;
+    }
+    if (!_caseDirty) {
+      _showSnack('沒有要存的修改');
+      return true;
+    }
+    setState(() => _caseBusy = true);
+    Map<String, dynamic> dry;
+    try {
+      dry = await _quote.updateCase(dryRun: true);
+    } finally {
+      if (mounted) setState(() => _caseBusy = false);
+    }
+    if (!mounted) return false;
+    if (dry['ok'] != true) {
+      _addCaseMessage('⚠️ 案件 ${c.caseNo} 不能存檔：${dry['message'] ?? '未知原因'}', error: true);
+      return false;
+    }
+    final price = dry['price'] is num ? dry['price'] as num : _casePrice;
+    final rows = _caseRows ?? const <CaseRow>[];
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('更新案件 ${c.caseNo}？'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${w.label}・共 ${rows.length} 件', style: const TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 6),
+            for (final r in rows)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text('・${r.productNo} ${r.title}${r.specText.isEmpty ? '' : '（${r.specText}）'}'),
+              ),
+            if (price != null) ...[
+              const SizedBox(height: 6),
+              Text('新的金額：NT\$ ${_PickedPanel._money(price)}',
+                  style: const TextStyle(fontWeight: FontWeight.w700)),
+            ],
+            const SizedBox(height: 8),
+            const Text('確認後會寫入資料庫，更新這面牆的櫃子與報價。'),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('確認存檔'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return false;
+    setState(() => _caseBusy = true);
+    try {
+      final r = await _quote.updateCase();
+      if (!mounted) return false;
+      if (r['ok'] == true) {
+        setState(() => _caseDirty = false);
+        final p = r['price'];
+        _addCaseMessage('✅ 案件 ${c.caseNo}（${w.label}）已更新'
+            '${p is num ? '，NT\$ ${_PickedPanel._money(p)}' : ''}');
+        _voice.speakReply('案件已更新');
+        return true;
+      }
+      _addCaseMessage('⚠️ 案件 ${c.caseNo} 存檔失敗：${r['message'] ?? '未知原因'}', error: true);
+      return false;
+    } catch (e) {
+      _addCaseMessage('⚠️ 案件 ${c.caseNo} 存檔失敗：$e', error: true);
+      return false;
+    } finally {
+      if (mounted) setState(() => _caseBusy = false);
+    }
+  }
+
+  void _addCaseMessage(String text, {bool error = false}) {
+    if (!mounted) return;
+    setState(() => _messages.add(ChatMessage(text: text, isUser: false, isError: error)));
+    _scrollToBottom();
+  }
+
+  /// 正在看的案件有修改沒存：先問要存檔、不存、還是取消。可以繼續（[doing]）回傳 true
+  Future<bool> _confirmCaseUnsaved(String doing) async {
+    final c = _case;
+    if (c == null || !_caseDirty) return true;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.edit_note, size: 32),
+        title: Text('案件 ${c.caseNo} 還有修改沒存'),
+        content: Text('要$doing，這些修改要先存檔嗎？'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx, 'discard'), child: const Text('不存')),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
+            onPressed: () => Navigator.pop(ctx, 'save'),
+            child: const Text('存檔'),
+          ),
+        ],
+      ),
+    );
+    if (choice == 'save') return _caseSave();
+    if (choice == 'discard') {
+      if (mounted) setState(() => _caseDirty = false);
+      return true;
+    }
+    return false;
+  }
+
+  /// 看畫面：把背景頁叫到最上面（就是目前暫存、還沒存的樣子，不重新載入）。
+  /// 使用者可以直接在畫面上改；按返回後重讀，有變動就標成「有修改沒存」，在網頁上按了更新詢單就當作已存
+  Future<void> _showCaseOnScreen() async {
+    final c = _case;
+    final w = _caseWallNow;
+    if (c == null || w == null) return;
+    if (!_quote.isOpen) unawaited(_loadCaseWall());
+    FocusManager.instance.primaryFocus?.unfocus();
+    SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+    final savedBefore = _quote.lastSaved;
+    final before = configSignature(_caseCabs);
+    await _quote.showUntilClosed(
+        '案件 ${c.caseNo}・${w.label}${_caseDirty ? '（還沒存的修改）' : ''}');
+    if (!mounted || _case == null || _caseLoading || !_quote.pageReady) return;
+    try {
+      final s = await _quote.getState();
+      if (!mounted || _case == null) return;
+      final changed = configSignature(parseConfigCabinets(s['cabinets'])) != before;
+      _applyCaseState(s);
+      final saved = _quote.lastSaved;
+      if (saved != null && !identical(saved, savedBefore)) {
+        setState(() => _caseDirty = false);
+        _addCaseMessage('✅ 案件 ${c.caseNo}（${w.label}）已在畫面上更新'
+            '${saved['price'] is num ? '，NT\$ ${_PickedPanel._money(saved['price'] as num)}' : ''}');
+      } else if (changed) {
+        setState(() => _caseDirty = true);
+      }
+    } catch (_) {}
+  }
+
+  /// 離開案件：回到已選櫃子，背景頁改回算已選櫃子。[ask] 有修改沒存時先問；
+  /// [resync] 背景頁要不要馬上換回已選櫃子（呼叫端自己會同步時不用）
+  Future<bool> _leaveCase({bool ask = true, bool resync = true}) async {
+    if (_case == null) return true;
+    if (ask && !await _confirmCaseUnsaved('離開這個案件')) return false;
+    _caseLoadToken++;
+    if (!mounted) return false;
+    setState(() {
+      _case = null;
+      _caseRows = null;
+      _caseCabs = const [];
+      _casePrice = null;
+      _caseDirty = false;
+      _caseError = null;
+      _caseLoading = false;
+      _caseBusy = false;
+    });
+    // 建單後的自動存檔正在用背景頁就不要動它（它做完會自己關掉）
+    if (!_autoSaving) {
+      _quote.close();
+      _quoteSig = '';
+      if (resync && _picked.isNotEmpty) unawaited(_quote.syncBackground(List.of(_picked)));
+    }
+    return true;
+  }
+
+  Widget? _casePanel() {
+    final c = _case;
+    if (c == null) return null;
+    return CasePanel(
+      loaded: c,
+      wallIndex: _caseWall,
+      enabled: !_isLoading,
+      rows: _caseRows,
+      price: _casePrice,
+      loading: _caseLoading,
+      error: _caseError,
+      dirty: _caseDirty,
+      busy: _caseBusy,
+      onWall: (i) async {
+        if (i == _caseWall) return;
+        if (!await _confirmCaseUnsaved('換到別面牆')) return;
+        if (!mounted) return;
+        setState(() => _caseWall = i);
+        unawaited(_loadCaseWall());
+      },
+      onLeave: () => unawaited(_leaveCase()),
+      onRetry: () => unawaited(_loadCaseWall(force: true)),
+      onOpen: () => unawaited(_showCaseOnScreen()),
+      onEditSpecs: (r) => unawaited(_caseEditSpecs(r)),
+      onDuplicate: (r) => unawaited(_caseDuplicate(r)),
+      onRemove: (r) => unawaited(_caseRemove(r)),
+      onAdd: () => unawaited(_caseAdd()),
+      onSave: () => unawaited(_caseSave()),
+      onDiscard: () async {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('放棄修改？'),
+            content: const Text('這面牆會恢復成資料庫裡的樣子。'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+              FilledButton(
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('放棄'),
+              ),
+            ],
+          ),
+        );
+        if (ok == true) unawaited(_loadCaseWall(force: true));
+      },
+    );
+  }
 
   /// 加入使用者送出的訊息並進入等待。正在編輯舊訊息（[_editing]）時開新分支：
   /// 舊的後續對話整段存起來，AI 的歷史退回那則送出前。打字送出和簡易模式語音都走這裡。
@@ -1108,11 +1661,13 @@ class _ChatPageState extends State<ChatPage> {
       // 打字送出也用語音唸出回覆（右上角音量按鈕可以關掉）；不等唸完
       _voice.speakReply(content);
       // 工具給的待辦連結（例如詢單頁）不自動開啟，訊息下方有按鈕，要看再按
-      // AI 要使用者從目錄挑選櫃子
+      // AI 認得的櫃子直接加進已選；分不出來的才跳目錄讓使用者選
+      unawaited(_addPickedByAi());
       if (_chat.lastPickRequested) {
         unawaited(_openPicker(preselect: _chat.lastPickPreselect));
       }
       // AI 判斷使用者想看畫面／介面：開系統櫃配置網頁並收鍵盤
+      unawaited(_afterReplyCase());
       if (_chat.lastOpenConfigRequested) _openConfigByAi();
       // 使用者說「確認建立」：照畫面上的摘要正式建立
       if (_chat.lastConfirmRequested) unawaited(_confirmOrder(spoken: true));
@@ -1334,6 +1889,7 @@ class _ChatPageState extends State<ChatPage> {
               onPressed: () => Navigator.pop(context), child: const Text('取消')),
           FilledButton(
               onPressed: () {
+                unawaited(_leaveCase(ask: false, resync: false));
                 _chat.clearHistory();
                 _chat.applySkill(_skillStore.activeSkill);
                 setState(() {
@@ -1341,7 +1897,7 @@ class _ChatPageState extends State<ChatPage> {
                   if (_editing != null) _ctrl.text = _draftBeforeEdit;
                   _editing = null;
                   _draftBeforeEdit = '';
-                  // 已選的櫃子也一起清掉
+                  // 已選的櫃子也一起清掉（正在看的案件在上面已經離開）
                   _picked.clear();
                   _sentPickedSig = '';
                 });
@@ -1362,6 +1918,18 @@ class _ChatPageState extends State<ChatPage> {
     final epName = _config.activeEndpoint.name;
     final skill = _skillStore.activeSkill;
 
+    // 背景頁（案件的暫存畫面）叫到最上面時，返回鍵先把它收起來，不要離開聊天頁
+    return PopScope(
+      canPop: !_quote.shown,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _quote.hideShown();
+      },
+      child: _buildScaffold(context, theme, status, epName, skill),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context, ThemeData theme, ConnectionStatus status,
+      String epName, SkillModel skill) {
     return Scaffold(
       appBar: AppBar(
         title: Tooltip(
@@ -1581,6 +2149,8 @@ class _ChatPageState extends State<ChatPage> {
               pickedPrice: _quoteView.price,
               pickedBusy: _quoteView.busy,
               pickedFailed: _quoteView.failed,
+              casePanel: _casePanel(),
+              pickedCaseLabel: _newCaseLabel,
               pickedSent: _picked.isNotEmpty && !_pickedUnsent,
               onPick: () => _openCatalog(),
               onSendPicked: () => _send(''),
@@ -1658,6 +2228,8 @@ class _ChatPageState extends State<ChatPage> {
                 pickedPrice: _quoteView.price,
                 pickedBusy: _quoteView.busy,
                 pickedFailed: _quoteView.failed,
+                casePanel: _casePanel(),
+                pickedCaseLabel: _newCaseLabel,
                 pickedSent: _picked.isNotEmpty && !_pickedUnsent,
                 onPick: () => _openCatalog(),
                 onRemovePicked: (p) {
@@ -3198,6 +3770,7 @@ class _PickedPanel extends StatelessWidget {
   final bool busy; // 正在跟網站核對預設值、算價
   final bool failed; // 背景頁出錯、算不出來（顯示「無法試算」）
   final bool sent; // 這份清單已經送給 AI（之後有變動才會再送）
+  final String? caseLabel; // 新案件的暫時編號與客戶，例如「新案件（暫編 NEW-0001）・小明」
 
   const _PickedPanel({
     required this.picked,
@@ -3211,6 +3784,7 @@ class _PickedPanel extends StatelessWidget {
     this.busy = false,
     this.failed = false,
     this.sent = false,
+    this.caseLabel,
   });
 
   static String _money(num v) {
@@ -3236,6 +3810,21 @@ class _PickedPanel extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
+        // ── 新案件的暫時編號（還沒建單；建立後才有正式案號）──
+        if (caseLabel != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+            child: Row(children: [
+              Icon(Icons.edit_note_rounded, size: 16, color: cs.outline),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(caseLabel!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, color: cs.outline)),
+              ),
+            ]),
+          ),
         // ── 標題列：整條都能點，高度 ≥ 44 ──
         Material(
           color: cs.surfaceContainerLow,
@@ -3351,6 +3940,8 @@ class _InputBar extends StatelessWidget {
   final num? pickedPrice; // 已選櫃子的總價（網站算的，資料齊全才有）
   final bool pickedBusy; // 正在試算
   final bool pickedFailed; // 算不出來（背景頁出錯）
+  final Widget? casePanel; // 進入某個案件時，取代已選櫃子區顯示那個案件的櫃子
+  final String? pickedCaseLabel; // 已選櫃子＝新案件：暫時編號與客戶
   final bool pickedSent; // 已選清單已經送給 AI、沒有新的變動
   final VoidCallback onPick;
   final void Function(PickedItem) onRemovePicked;
@@ -3375,6 +3966,8 @@ class _InputBar extends StatelessWidget {
     this.pickedPrice,
     this.pickedBusy = false,
     this.pickedFailed = false,
+    this.casePanel,
+    this.pickedCaseLabel,
     this.pickedSent = false,
     required this.onPick,
     required this.onRemovePicked,
@@ -3446,7 +4039,9 @@ class _InputBar extends StatelessWidget {
               ]),
             ),
           // 從目錄挑選的櫃子：每個一張小卡片，完整顯示規格，可調數量、可刪除
-          if (picked.isNotEmpty)
+          if (casePanel != null)
+            casePanel!
+          else if (picked.isNotEmpty)
             _PickedPanel(
               picked: picked,
               expanded: pickedExpanded,
@@ -3459,6 +4054,7 @@ class _InputBar extends StatelessWidget {
               busy: pickedBusy,
               failed: pickedFailed,
               sent: pickedSent,
+              caseLabel: pickedCaseLabel,
             ),
           // 沒有說出品號時，可以自己從目錄挑
           Align(
@@ -3599,6 +4195,8 @@ class _SimpleVoiceView extends StatefulWidget {
   final num? pickedPrice; // 已選櫃子的總價（網站算的，資料齊全才有）
   final bool pickedBusy; // 正在試算
   final bool pickedFailed; // 算不出來（背景頁出錯）
+  final Widget? casePanel; // 進入某個案件時，取代已選櫃子區顯示那個案件的櫃子
+  final String? pickedCaseLabel; // 已選櫃子＝新案件：暫時編號與客戶
   final bool pickedSent; // 已選清單已經送給 AI、沒有新的變動（不用再顯示「送出」）
   final VoidCallback onPick, onSendPicked;
   final void Function(PickedItem) onRemovePicked;
@@ -3642,6 +4240,8 @@ class _SimpleVoiceView extends StatefulWidget {
     this.pickedPrice,
     this.pickedBusy = false,
     this.pickedFailed = false,
+    this.casePanel,
+    this.pickedCaseLabel,
     this.pickedSent = false,
     required this.onPick,
     required this.onSendPicked,
@@ -3718,7 +4318,9 @@ class _SimpleVoiceViewState extends State<_SimpleVoiceView>
               ),
             ]),
           ),
-        if (widget.picked.isNotEmpty)
+        if (widget.casePanel != null)
+          widget.casePanel!
+        else if (widget.picked.isNotEmpty)
           _PickedPanel(
             picked: widget.picked,
             expanded: widget.pickedExpanded,
@@ -3730,6 +4332,7 @@ class _SimpleVoiceViewState extends State<_SimpleVoiceView>
             price: widget.pickedPrice,
             busy: widget.pickedBusy,
             failed: widget.pickedFailed,
+            caseLabel: widget.pickedCaseLabel,
           ),
         // 新版面的「目錄」在底部按鈕列，這一排只有傳統版面需要
         if (catalogRow)

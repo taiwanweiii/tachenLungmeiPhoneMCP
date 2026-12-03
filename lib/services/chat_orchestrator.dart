@@ -5,6 +5,7 @@ import '../models/mcp_models.dart';
 import '../models/skill_model.dart';
 import '../models/reasoning_trace.dart';
 import '../core/utils/link_launcher.dart';
+import '../features/cabinet/cabinet_web_controller.dart' show PickedItem;
 import '../features/cabinet/case_wall.dart';
 import '../features/cabinet/wall.dart';
 import 'mcp_client_service.dart';
@@ -370,28 +371,21 @@ class ChatOrchestrator {
   /// `[case-walls] {"caseNo":"…","walls":[{roomId,roomName,closetId,closetName}…]}`。
   /// 舊版伺服器沒有這一行，回傳空清單。
   @visibleForTesting
-  static List<CaseWall> parseCaseWalls(String text) {
-    const tag = '[case-walls]';
-    final i = text.lastIndexOf(tag);
-    if (i < 0) return const [];
-    try {
-      final data = jsonDecode(text.substring(i + tag.length).trim());
-      final walls = data is Map ? data['walls'] : null;
-      if (walls is! List) return const [];
-      return [
-        for (final w in walls)
-          if (w is Map && '${w['roomId'] ?? ''}'.isNotEmpty && '${w['closetId'] ?? ''}'.isNotEmpty)
-            CaseWall(
-              roomId: '${w['roomId']}',
-              roomName: '${w['roomName'] ?? ''}',
-              closetId: '${w['closetId']}',
-              closetName: '${w['closetName'] ?? ''}',
-            ),
-      ];
-    } catch (_) {
-      return const [];
-    }
-  }
+  static List<CaseWall> parseCaseWalls(String text) => LoadedCase.parse(text)?.walls ?? const [];
+
+  /// 這一輪用編號查到剛好一張單（query_job_list 附了 [case-walls]）：聊天頁「進入」這個案件，
+  /// 下方改顯示它各牆面的櫃子。沒有就是 null。
+  LoadedCase? _lastLoadedCase;
+  LoadedCase? get lastLoadedCase => _lastLoadedCase;
+
+  /// open_config_view 帶 caseNo 時伺服器回的案件狀態（design…）；舊版伺服器是空字串
+  String _lastOpenCaseState = '';
+  String get lastOpenCaseState => _lastOpenCaseState;
+
+  /// 這一輪 AI 要對載入中案件做的櫃子修改（edit_case_cabinets，依呼叫順序；伺服器擋下的不算）。
+  /// 每項：{caseNo, action, productNo?, index?, quantity?, specs?}，由聊天頁在背景頁實際執行
+  final List<Map<String, dynamic>> _lastCaseEdits = [];
+  List<Map<String, dynamic>> get lastCaseEdits => List.unmodifiable(_lastCaseEdits);
 
   /// 模型呼叫挑選工具時帶的「預先選好」內容（產品、數量、使用者已說的規格，或分不出來的候選）。
   /// 沒帶就是 null（畫面完整顯示目錄讓使用者自己選）。
@@ -416,6 +410,64 @@ class ChatOrchestrator {
   }
 
   @visibleForTesting
+  /// pick_product 裡「認得出來、直接加進已選櫃子」的產品：items 陣列（新用法），
+  /// 或最外層只有一個 productNo（舊用法）。規格沒說的不填，App 用網站預設值（背景頁核對）。
+  @visibleForTesting
+  static List<PickedItem> buildPickAdds(Map<String, dynamic> a) {
+    final raw = <Map>[
+      if (a['items'] is List)
+        for (final it in a['items'] as List)
+          if (it is Map) it,
+    ];
+    if (raw.isEmpty && '${a['productNo'] ?? ''}'.trim().isNotEmpty) raw.add(a);
+    final out = <PickedItem>[];
+    for (final it in raw) {
+      final no = '${it['productNo'] ?? ''}'.trim();
+      if (no.isEmpty) continue;
+      final specs = it['specs'] is Map
+          ? Map<String, dynamic>.from(it['specs'] as Map)
+          : <String, dynamic>{};
+      // 小模型常把規格直接放在最外層（width / direction…），一併接受
+      for (final k in ['width', 'height', 'depth', 'direction', 'marginB']) {
+        if (it[k] != null && !specs.containsKey(k)) specs[k] = it[k];
+      }
+      final q = it['quantity'] is num ? (it['quantity'] as num).toInt() : 1;
+      final name = '${it['name'] ?? ''}'.trim();
+      out.add(PickedItem(no, name.isEmpty ? no : name, q < 1 ? 1 : q,
+          specs: specs, wall: normalizeWall(it['wall'])));
+    }
+    return out;
+  }
+
+  /// edit_case_cabinets 的參數整理成聊天頁要執行的一筆修改；動作不認得或缺品號回傳 null
+  @visibleForTesting
+  static Map<String, dynamic>? parseCaseEdit(Map<String, dynamic> a) {
+    final action = '${a['action'] ?? ''}'.trim().toLowerCase();
+    if (!const {'add', 'remove', 'update', 'save', 'discard'}.contains(action)) return null;
+    final no = '${a['productNo'] ?? ''}'.trim();
+    if (const {'add', 'remove', 'update'}.contains(action) && no.isEmpty) return null;
+    final specs = a['specs'] is Map
+        ? Map<String, dynamic>.from(a['specs'] as Map)
+        : <String, dynamic>{};
+    for (final k in ['width', 'height', 'depth', 'direction', 'marginB']) {
+      if (a[k] != null && !specs.containsKey(k)) specs[k] = a[k];
+    }
+    final index = int.tryParse('${a['index'] ?? ''}');
+    final qty = int.tryParse('${a['quantity'] ?? ''}');
+    return {
+      'caseNo': '${a['caseNo'] ?? ''}'.replaceAll(RegExp(r'\s'), '').toUpperCase(),
+      'action': action,
+      if (no.isNotEmpty) 'productNo': no,
+      if (index != null && index >= 1) 'index': index,
+      if (qty != null && qty >= 1) 'quantity': qty,
+      if (specs.isNotEmpty) 'specs': specs,
+    };
+  }
+
+  /// 這一輪 AI 直接加進已選櫃子的產品（pick_product 的 items；一輪可能呼叫好幾次，依序累積）
+  final List<PickedItem> _lastPickAdds = [];
+  List<PickedItem> get lastPickAdds => List.unmodifiable(_lastPickAdds);
+
   static Map<String, dynamic>? buildPreselect(Map<String, dynamic> a) {
     final productNo = '${a['productNo'] ?? ''}'.trim();
     final specs = a['specs'] is Map
@@ -489,7 +541,11 @@ class ChatOrchestrator {
     _lastOpenConfigRequested = false;
     _lastMoves.clear();
     _lastOpenCase = null;
+    _lastOpenCaseState = '';
+    _lastLoadedCase = null;
+    _lastCaseEdits.clear();
     _lastPickPreselect = null;
+    _lastPickAdds.clear();
     _lastSearchNos = null;
     final trace = _trace = ReasoningTrace();
     _lastActionLinks = const [];
@@ -691,6 +747,25 @@ class ChatOrchestrator {
                   .map((c) => c.text ?? '')
                   .join('\n'));
             }
+            if (fn.name == 'edit_case_cabinets' && result?.isError != true) {
+              final edit = parseCaseEdit(callArgs);
+              if (edit != null) {
+                _lastCaseEdits.add(edit);
+                _t(TraceKind.answer, '修改載入中案件的櫃子：${edit['action']}',
+                    detail: const JsonEncoder.withIndent('  ').convert(edit));
+              }
+            }
+            if (fn.name == 'query_job_list' && result?.isError != true) {
+              final loaded = LoadedCase.parse((result?.content ?? <ToolContent>[])
+                  .where((c) => c.type == 'text')
+                  .map((c) => c.text ?? '')
+                  .join('\n'));
+              if (loaded != null) {
+                _lastLoadedCase = loaded;
+                _t(TraceKind.answer, '查到一張單，進入案件 ${loaded.caseNo}',
+                    detail: '下方改顯示這個案件各牆面的櫃子（${loaded.walls.length} 面牆）');
+              }
+            }
             if (fn.name == 'open_config_view' && result?.isError != true) {
               _lastOpenConfigRequested = true;
               String? opt(String k) {
@@ -701,15 +776,17 @@ class ChatOrchestrator {
               // 案號跟伺服器一樣去空白、轉大寫（「261100 Y」→「261100Y」）
               final caseNo = opt('caseNo')?.replaceAll(RegExp(r'\s'), '').toUpperCase();
               if (caseNo != null) {
+                final opened = LoadedCase.parse((result?.content ?? <ToolContent>[])
+                    .where((c) => c.type == 'text')
+                    .map((c) => c.text ?? '')
+                    .join('\n'));
                 _lastOpenCase = (
                   caseNo: caseNo,
                   roomId: opt('roomId'),
                   closetId: opt('closetId'),
-                  walls: parseCaseWalls((result?.content ?? <ToolContent>[])
-                      .where((c) => c.type == 'text')
-                      .map((c) => c.text ?? '')
-                      .join('\n')),
+                  walls: opened?.walls ?? const <CaseWall>[],
                 );
+                _lastOpenCaseState = opened?.state ?? '';
               }
               final mw = normalizeWall(callArgs['wall']);
               final no = '${callArgs['productNo'] ?? ''}'.trim();
@@ -730,8 +807,22 @@ class ChatOrchestrator {
                       : '聊天頁會打開系統櫃配置網頁、帶入已選的櫃子，並收起鍵盤');
             }
             if (fn.name == 'pick_product' && result?.isError != true) {
+              // 認得出來的直接加進已選櫃子（不跳畫面）；分不出來的（candidates）才跳畫面讓使用者選
+              final adds = buildPickAdds(callArgs);
+              final cands = callArgs['candidates'];
+              final hasCands = cands is List && cands.isNotEmpty;
+              if (adds.isNotEmpty) {
+                _lastPickAdds.addAll(adds);
+                _t(TraceKind.answer, '直接加進已選櫃子',
+                    detail: adds.map((p) => p.label).join('\n'));
+              }
+              if (adds.isNotEmpty && !hasCands) {
+                // 只有認得的：不用跳畫面
+              } else {
               _lastPickRequested = true;
-              _lastPickPreselect = buildPreselect(callArgs);
+              _lastPickPreselect = hasCands
+                  ? {'candidates': [for (final c in cands) '$c']}
+                  : buildPreselect(callArgs);
               final searched = _lastSearchNos;
               if (_lastPickPreselect == null && searched != null) {
                 // 模型沒帶 candidates：用剛搜尋到的結果補上，不要顯示完整目錄
@@ -744,6 +835,7 @@ class ChatOrchestrator {
                       ? '聊天頁會彈出產品挑選畫面，選好後把結果送回來'
                       : '聊天頁會彈出挑選畫面並預先選好：\n'
                           '${const JsonEncoder.withIndent('  ').convert(_lastPickPreselect)}');
+              }
             }
             final forUser = result?.content
                 ?.where((c) => c.type == 'text' && c.isForUser)
@@ -980,6 +1072,9 @@ class ChatOrchestrator {
   }
 
   // ── 清除對話（保留 system prompt）────────────────────
+  /// 訂單建立成功：這張單的客戶不再是「目前在處理的新案件」（下一張新案件不要顯示上一位客戶）
+  void forgetOrderCustomer() => _lastCustomer = null;
+
   void clearHistory() {
     _history.removeWhere((m) => m.role != 'system');
     _pendingOrderArgs = null;
