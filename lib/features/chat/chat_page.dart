@@ -526,6 +526,8 @@ class _ChatPageState extends State<ChatPage> {
     _scrollToBottom();
     // 確認前記下這張訂單的櫃子：建好後要比對背景頁算的是不是同一份
     final orderArgs = _chat.pendingOrderArgs;
+    // 建好後已選清單會清掉；背景頁沒算到這份時，自動存檔要拿這份叫背景頁重算再直接存
+    final orderPicked = List<PickedItem>.of(_picked);
     _setSaving('建立案件中…');
     try {
       final (content: raw, :links) = await _chat.confirmPendingOrder();
@@ -561,7 +563,8 @@ class _ChatPageState extends State<ChatPage> {
         // 不唸「請點連結」那一大段，存檔結果出來會再唸一次
         _voice.speakReply('已建立案件，櫃子和價格正在自動存檔');
         _setSaving('櫃子與價格存檔中…');
-        await _autoSaveCabinets(links, direct: direct);
+        await _autoSaveCabinets(links,
+            direct: direct, orderPicked: orderPicked, orderArgs: orderArgs);
       } else {
         _voice.speakReply(content);
       }
@@ -625,6 +628,8 @@ class _ChatPageState extends State<ChatPage> {
           'quoteOpen': _quote.isOpen,
           'quoteError': _quote.error,
           'quoteBusy': _quote.syncBusy,
+          'quoteSig': _quoteSig,
+          'pickedSig': pickedSignature(_picked),
           'picked': [for (final p in _picked) '${p.forAi}${p.verified ? '' : '（未核對）'}'],
           'orderCabinets': args?['cabinets'],
         });
@@ -648,17 +653,22 @@ class _ChatPageState extends State<ChatPage> {
 
   /// [direct]：背景頁已經算好這張訂單，先試直接存（幾秒）；還沒寫進資料庫就停了才改走重新載入
   Future<void> _autoSaveCabinets(List<({String label, String url})> links,
-      {bool direct = false}) async {
+      {bool direct = false,
+      List<PickedItem> orderPicked = const [],
+      Map<String, dynamic>? orderArgs}) async {
     _autoSaving = true;
     try {
-      await _autoSaveCabinetsInner(links, direct: direct);
+      await _autoSaveCabinetsInner(links,
+          direct: direct, orderPicked: orderPicked, orderArgs: orderArgs);
     } finally {
       _autoSaving = false;
     }
   }
 
   Future<void> _autoSaveCabinetsInner(List<({String label, String url})> links,
-      {bool direct = false}) async {
+      {bool direct = false,
+      List<PickedItem> orderPicked = const [],
+      Map<String, dynamic>? orderArgs}) async {
     final targets = [
       for (final l in links)
         if (CabinetDraftFlow.parseLink(l.url) != null) l
@@ -667,7 +677,22 @@ class _ChatPageState extends State<ChatPage> {
     final flow = GetIt.instance<CabinetDraftFlow>();
     final bg = GetIt.instance<CabinetWebController>(instanceName: 'quote');
     // 背景頁只算了一面牆的櫃子：只有一個連結時才能直接存
-    final tryDirect = direct && targets.length == 1;
+    var tryDirect = direct && targets.length == 1;
+    // 背景頁算的不是這份（或還在算）、但訂單就是已選清單：叫背景頁照這份重算一次再直接存。
+    // 不能改走「重新載入案件」：剛建立的案件櫃組還沒有場景資料，網頁會說找不到櫃組
+    var resynced = false;
+    final cabs = orderArgs?['cabinets'];
+    if (!tryDirect &&
+        targets.length == 1 &&
+        cabs is List &&
+        orderPicked.isNotEmpty &&
+        orderMatchesPicked(cabs, orderPicked) &&
+        _quote.isOpen &&
+        _quote.error == null) {
+      _setSaving('櫃子與價格計算中…');
+      tryDirect = resynced = await _waitQuoteFor(orderPicked);
+      _setSaving('櫃子與價格存檔中…');
+    }
     setState(() => _messages.add(ChatMessage(
         text: tryDirect
             ? '櫃子與價格存檔中（不用開畫面）…'
@@ -708,6 +733,7 @@ class _ChatPageState extends State<ChatPage> {
             'lines': lines,
             'failed': [for (final f in failed) f.url],
             'direct': tryDirect,
+            'resynced': resynced,
             // 背景頁載入的時間軸（逾時時看卡在哪一步）
             'bgTrace': bg.trace,
             'bgError': bg.error,
@@ -727,6 +753,26 @@ class _ChatPageState extends State<ChatPage> {
     _voice.speakReply(failed.isEmpty
         ? '櫃子和價格已經存進案件'
         : '自動存檔失敗，請按按鈕到網頁更新詢單');
+  }
+
+  /// 叫背景頁照 [items] 重算，等它算完（最多 150 秒）。算的是這份就回 true，可以直接存
+  Future<bool> _waitQuoteFor(List<PickedItem> items) async {
+    final sig = pickedSignature(items);
+    if (_quoteSig == sig && !_quote.syncBusy) return true;
+    await _quote.syncBackground(List.of(items));
+    final end = DateTime.now().add(const Duration(seconds: 150));
+    var retried = false;
+    while (mounted && DateTime.now().isBefore(end)) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (!_quote.isOpen || _quote.error != null) return false;
+      if (_quote.syncBusy) continue;
+      if (_quoteSig == sig) return true;
+      // 被別的同步（例如清單清空）蓋掉了：再叫一次
+      if (retried) return false;
+      retried = true;
+      await _quote.syncBackground(List.of(items));
+    }
+    return false;
   }
 
   /// 按「修改」：輸入框帶入「我要修改：」，說完重新產生摘要

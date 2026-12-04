@@ -131,7 +131,7 @@ class CabinetDraftFlow {
       final draft = await _getDraft(p.draft);
       final (cabinets, ids) = _pickNewCabinets(draft, p.space, p.wall);
       if (cabinets.isEmpty) return fail('草稿這面牆沒有要新增的柜子');
-      if (!await bg.waitUntilReady()) return fail('網頁載入逾時');
+      if (!await bg.waitUntilReady()) return fail(bg.error ?? '網頁載入逾時');
       final r = await bg.applyDraft({'cabinets': cabinets}, clear: false);
       if (r['ok'] != true) {
         final missing = (r['missing'] as List?)?.join('、');

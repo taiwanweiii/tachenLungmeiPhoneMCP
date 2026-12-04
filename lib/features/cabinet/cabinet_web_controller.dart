@@ -978,7 +978,8 @@ class CabinetWebController extends ChangeNotifier {
     final deadline = DateTime.now().add(timeout);
     while (DateTime.now().isBefore(deadline)) {
       if (pageReady) return true;
-      if (!isOpen) return false;
+      // 網頁已經回報錯誤（例如找不到案件櫃組）：不用等到逾時
+      if (!isOpen || error != null) return false;
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
     return pageReady;
