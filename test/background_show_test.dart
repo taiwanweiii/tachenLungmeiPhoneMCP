@@ -23,10 +23,23 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(done, isFalse);
 
+      // 預設只佔對話區，可以放大／縮小；下次打開又是只佔對話區
+      expect(bg.shownFull, isFalse);
+      bg.toggleShownFull();
+      expect(bg.shownFull, isTrue);
+      bg.toggleShownFull();
+      expect(bg.shownFull, isFalse);
+      bg.toggleShownFull();
+
       bg.hideShown();
       await f;
       expect(bg.shown, isFalse);
       expect(done, isTrue);
+
+      final again = bg.showUntilClosed('y');
+      expect(bg.shownFull, isFalse);
+      bg.hideShown();
+      await again;
     });
 
     test('顯示中背景頁被關掉：一樣結束', () async {

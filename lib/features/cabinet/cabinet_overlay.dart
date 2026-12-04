@@ -39,77 +39,103 @@ class CabinetOverlay extends StatelessWidget {
 /// 也不能靠 Opacity 藏（Android 原生網頁元件不吃透明度），
 /// 而是放在 Stack 最底層，被上面不透明的頁面蓋住（見 app.dart）。
 class CabinetBackgroundHost extends StatelessWidget {
-  const CabinetBackgroundHost({super.key, required this.controller});
+  const CabinetBackgroundHost({super.key, required this.controller, this.dockFrom});
 
   final CabinetWebController controller;
+
+  /// 聊天文字對話區的位置從這個 controller 拿（一般配置視窗，DockRegion 會回報給它）
+  final CabinetWebController? dockFrom;
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: Listenable.merge([controller, if (dockFrom != null) dockFrom!.dockRectListenable]),
       builder: (context, _) {
         if (controller.targetUri == null || !controller.isOpen) {
           return const SizedBox.shrink();
         }
-        // 叫到最上面給使用者看（controller.shown）：鋪滿畫面、上面一條標題列（返回），網頁可以操作。
-        // 兩種狀態的 widget 結構一樣（只改位置、大小和能不能點），網頁不會重新載入，看到的就是目前暫存的樣子。
+        // 叫到最上面給使用者看（controller.shown）：跟一般配置視窗一樣，預設只佔聊天的文字對話區，
+        // 可以放大成全螢幕；上面一條標題列（返回、放大／縮小、完成），網頁可以操作。
+        // 幾種狀態的 widget 結構一樣（只改位置、大小和能不能點），網頁不會重新載入，看到的就是目前暫存的樣子。
         final shown = controller.shown;
         final media = MediaQuery.of(context);
-        final barTop = media.padding.top;
-        const barH = 52.0;
+        final dock = dockFrom?.dockRect;
+        final full = shown && (controller.shownFull || dock == null);
+        final docked = shown && !full;
+        // 全螢幕時標題列要讓開狀態列；只佔對話區時不用
+        final barTop = full ? media.padding.top : 0.0;
+        final barH = full ? 52.0 : 44.0;
         final cs = Theme.of(context).colorScheme;
+        final rect = !shown
+            ? Rect.fromLTWH(0, media.size.height - 640, 360, 640)
+            : docked
+                ? dock!
+                : Offset.zero & media.size;
         return Positioned(
-          left: 0,
-          bottom: 0,
-          width: shown ? media.size.width : 360,
-          height: shown ? media.size.height : 640,
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
           child: IgnorePointer(
             ignoring: !shown,
-            child: Stack(children: [
-              Positioned(
-                left: 0,
-                right: 0,
-                top: shown ? barTop + barH : 0,
-                bottom: 0,
-                child: KeyedSubtree(
-                  key: controller.webKey,
-                  child: _Web(controller: controller),
-                ),
-              ),
-              if (shown)
+            child: Material(
+              elevation: docked ? 3 : 0,
+              clipBehavior: Clip.antiAlias,
+              borderRadius: BorderRadius.circular(docked ? 18 : 0),
+              color: cs.surface,
+              child: Stack(children: [
                 Positioned(
                   left: 0,
                   right: 0,
-                  top: 0,
-                  height: barTop + barH,
-                  child: Material(
-                    color: cs.surface,
-                    elevation: 2,
-                    child: Padding(
-                      padding: EdgeInsets.only(top: barTop),
-                      child: Row(children: [
-                        IconButton(
-                          tooltip: '返回',
-                          icon: const Icon(Icons.arrow_back),
-                          onPressed: controller.hideShown,
-                        ),
-                        Expanded(
-                          child: Text(
-                            controller.shownTitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: controller.hideShown,
-                          child: const Text('完成'),
-                        ),
-                      ]),
-                    ),
+                  top: shown ? barTop + barH : 0,
+                  bottom: 0,
+                  child: KeyedSubtree(
+                    key: controller.webKey,
+                    child: _Web(controller: controller),
                   ),
                 ),
-            ]),
+                if (shown)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    height: barTop + barH,
+                    child: Material(
+                      color: cs.surfaceContainerHigh,
+                      child: Padding(
+                        padding: EdgeInsets.only(top: barTop),
+                        child: Row(children: [
+                          IconButton(
+                            tooltip: '返回',
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.arrow_back),
+                            onPressed: controller.hideShown,
+                          ),
+                          Expanded(
+                            child: Text(
+                              controller.shownTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          if (dock != null)
+                            IconButton(
+                              tooltip: full ? '縮小' : '放大',
+                              visualDensity: VisualDensity.compact,
+                              icon: Icon(full ? Icons.close_fullscreen : Icons.open_in_full),
+                              onPressed: controller.toggleShownFull,
+                            ),
+                          TextButton(
+                            onPressed: controller.hideShown,
+                            child: const Text('完成'),
+                          ),
+                        ]),
+                      ),
+                    ),
+                  ),
+              ]),
+            ),
           ),
         );
       },

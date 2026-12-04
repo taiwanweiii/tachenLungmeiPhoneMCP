@@ -198,11 +198,15 @@ class CabinetWebController extends ChangeNotifier {
           ? CabinetPanelMode.full
           : mode;
 
+  /// 文字對話區的位置，只通知關心它的人（案件的暫存畫面：視窗沒開也要跟著鍵盤、版面移動）
+  final ValueNotifier<Rect?> dockRectListenable = ValueNotifier<Rect?>(null);
+
   /// DockRegion 回報文字對話區的位置（改變才通知）
   void setDockRect(Object owner, Rect rect) {
     if (_dockOwner == owner && _dockRect == rect) return;
     _dockOwner = owner;
     _dockRect = rect;
+    dockRectListenable.value = rect;
     if (isOpen) notifyListeners();
   }
 
@@ -211,6 +215,7 @@ class CabinetWebController extends ChangeNotifier {
     if (_dockOwner != owner) return;
     _dockOwner = null;
     _dockRect = null;
+    dockRectListenable.value = null;
     if (isOpen) notifyListeners();
   }
   bool get isEditingCase => (caseNo ?? '').isNotEmpty;
@@ -486,11 +491,21 @@ class CabinetWebController extends ChangeNotifier {
   String shownTitle = '';
   Completer<void>? _shownDone;
 
+  /// 顯示時是否放大成全螢幕；預設只佔聊天的文字對話區（跟一般配置視窗一樣）
+  bool shownFull = false;
+
+  void toggleShownFull() {
+    if (!shown) return;
+    shownFull = !shownFull;
+    notifyListeners();
+  }
+
   /// 把背景頁叫到最上面顯示（不重新載入，看到的就是目前暫存的樣子），使用者按返回後才結束
   Future<void> showUntilClosed(String title) {
     if (!background || !isOpen) return Future.value();
     if (shown) return _shownDone?.future ?? Future.value();
     shown = true;
+    shownFull = false;
     shownTitle = title;
     final done = _shownDone = Completer<void>();
     notifyListeners();

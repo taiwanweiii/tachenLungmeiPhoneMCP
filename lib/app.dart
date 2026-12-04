@@ -35,12 +35,13 @@ class CurtainMcpApp extends ConsumerWidget {
             // （Android 的原生網頁元件不吃 Opacity，只能靠蓋住）。
             // 要給使用者看案件的暫存畫面時（quote.shown）改放最上層。三層都有 key，
             // 換順序只是移動、不會重建，網頁不會重新載入
-            final bg = CabinetBackgroundHost(key: const ValueKey('bg-host'), controller: quote);
+            final main = GetIt.instance<CabinetWebController>();
+            // 看案件的暫存畫面時，跟一般配置視窗一樣預設只佔聊天的文字對話區（位置從一般視窗拿）
+            final bg = CabinetBackgroundHost(
+                key: const ValueKey('bg-host'), controller: quote, dockFrom: main);
             final app = KeyedSubtree(
                 key: const ValueKey('app'), child: child ?? const SizedBox.shrink());
-            final overlay = CabinetOverlay(
-                key: const ValueKey('overlay'),
-                controller: GetIt.instance<CabinetWebController>());
+            final overlay = CabinetOverlay(key: const ValueKey('overlay'), controller: main);
             return Stack(
               children: quote.shown ? [app, overlay, bg] : [bg, app, overlay],
             );
