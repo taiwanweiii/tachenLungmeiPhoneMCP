@@ -128,7 +128,7 @@ class _ConversationSettingsSheetState extends State<ConversationSettingsSheet> {
               ),
               const Divider(),
 
-              _sliderTitle('幾秒沒講話自動暫停', '${_idle.round()} 秒'),
+              _sliderTitle('AI 講完後幾秒沒講話就暫停', '${_idle.round()} 秒'),
               Slider(
                 value: _idle,
                 min: VoiceConversationSettings.minIdle.toDouble(),
@@ -138,7 +138,7 @@ class _ConversationSettingsSheetState extends State<ConversationSettingsSheet> {
                 onChanged: (v) => setState(() => _idle = v),
                 onChangeEnd: (_) => _emit(),
               ),
-              Text('開始聽之後一直沒開口，麥克風就停下來。', style: muted),
+              Text('從 AI 講完（或你按下開始）算起，一直沒開口才停下來；中間系統自己停掉會再接著聽。', style: muted),
               const SizedBox(height: 12),
 
               _sliderTitle('講完停頓多久算一句', '${_endSilence.toStringAsFixed(1)} 秒'),

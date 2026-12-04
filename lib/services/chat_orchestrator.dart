@@ -386,6 +386,10 @@ class ChatOrchestrator {
   LoadedCase? _lastOpenLoaded;
   LoadedCase? get lastOpenLoaded => _lastOpenLoaded;
 
+  /// open_config_view 帶的畫面大小：full（放大）、docked（縮小到聊天區）、close（關掉）；沒帶是 null
+  String? _lastViewSize;
+  String? get lastViewSize => _lastViewSize;
+
   /// 這一輪 AI 要對載入中案件做的櫃子修改（edit_case_cabinets，依呼叫順序；伺服器擋下的不算）。
   /// 每項：{caseNo, action, productNo?, index?, quantity?, specs?}，由聊天頁在背景頁實際執行
   final List<Map<String, dynamic>> _lastCaseEdits = [];
@@ -557,6 +561,7 @@ class ChatOrchestrator {
     _lastOpenCase = null;
     _lastOpenCaseState = '';
     _lastOpenLoaded = null;
+    _lastViewSize = null;
     _lastLoadedCase = null;
     _lastCaseEdits.clear();
     _lastPickPreselect = null;
@@ -812,6 +817,8 @@ class ChatOrchestrator {
                 _lastOpenCaseState = opened?.state ?? '';
                 _lastOpenLoaded = opened;
               }
+              final size = opt('size')?.toLowerCase();
+              if (const {'full', 'docked', 'close'}.contains(size)) _lastViewSize = size;
               final mw = normalizeWall(callArgs['wall']);
               final no = '${callArgs['productNo'] ?? ''}'.trim();
               final pos = int.tryParse('${callArgs['position'] ?? ''}');

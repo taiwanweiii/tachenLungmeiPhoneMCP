@@ -1023,6 +1023,12 @@ class _ChatPageState extends State<ChatPage> {
   /// 打開系統櫃配置網頁（已選的櫃子一起帶進去），並收起螢幕鍵盤（不然會擋住網頁）。
   /// 是否要開由 AI 決定，這裡只負責執行。
   void _openConfigByAi() {
+    // 只是要調整畫面大小或關掉（「放大」「縮小」「關掉畫面」）：畫面開著就直接調，不重新打開
+    final size = _chat.lastViewSize;
+    if (size != null && _chat.lastOpenCase == null && _chat.lastMoves.isEmpty) {
+      if (_applyViewSize(size)) return;
+      if (size == 'close') return; // 本來就沒開
+    }
     // AI 帶了案號：使用者要看某個既有案件（例如剛建立的這張單），打開那個案件的配置畫面
     final oc = _chat.lastOpenCase;
     if (oc != null) {
@@ -1117,6 +1123,35 @@ class _ChatPageState extends State<ChatPage> {
     final closetId = oc.closetId ??
         (same && (oc.roomId == null || oc.roomId == last.roomId) ? last.closetId : '1');
     await web.openCase(oc.caseNo, roomId: roomId, closetId: closetId);
+  }
+
+  /// 把開著的畫面放大／縮小／關掉。案件的暫存畫面（背景頁）優先，再來是一般配置視窗。
+  /// 有開著的畫面可以調整回傳 true
+  bool _applyViewSize(String size) {
+    if (_quote.shown) {
+      switch (size) {
+        case 'full':
+          if (!_quote.shownFull) _quote.toggleShownFull();
+        case 'docked':
+          if (_quote.shownFull) _quote.toggleShownFull();
+        case 'close':
+          _quote.hideShown();
+      }
+      return true;
+    }
+    final web = GetIt.instance<CabinetWebController>();
+    if (web.isOpen) {
+      switch (size) {
+        case 'full':
+          web.expand();
+        case 'docked':
+          web.dock();
+        case 'close':
+          web.close();
+      }
+      return true;
+    }
+    return false;
   }
 
   /// 看畫面前：收起鍵盤，可以收合的（已選櫃子、案件面板）都收起來，讓畫面大一點

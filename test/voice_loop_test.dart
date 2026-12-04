@@ -144,13 +144,33 @@ void main() {
       (_) async => '第二句',
       (_) async => null, // 沒開口
     ]);
-    final v = make(input, VoiceConversationSettings(continuous: true, keywords: const []))
+    final v = make(input, VoiceConversationSettings(continuous: true, idleSeconds: 1, keywords: const []))
       ..onPaused = () { paused = true; }
       ..onError = (_) { errors++; };
     await v.startTurn();
     expect(chat.asked, ['第一句', '第二句']);
     expect(paused, true);
     expect(errors, 0); // 暫停不是錯誤
+  });
+
+  test('AI 講完後系統自己提早停掉（沒聽到）：還沒到設定的秒數就接著聽，不暫停', () async {
+    // 第一次開始聽：使用者講話；AI 回覆後的那次聽：系統兩次馬上回「沒聽到」，第三次才聽到
+    final input = FakeInput([
+      (_) async => '我要一個 A01',
+      (_) async => null,
+      (_) async => null,
+      (_) async => '再一個 A02',
+    ]);
+    var paused = false;
+    final heard = <String>[];
+    final v = make(input, VoiceConversationSettings(continuous: true, idleSeconds: 3, keywords: const []))
+      ..onPaused = () { paused = true; }
+      ..onTranscribed = heard.add;
+    await v.startTurn();
+    expect(heard, ['我要一個 A01', '再一個 A02']);
+    expect(paused, isTrue); // 最後劇本用完，等滿 3 秒才暫停
+    // 重開時帶的是剩下的秒數（不會超過設定）
+    expect(input.options.every((o) => (o.idleSeconds ?? 0) <= 3), isTrue);
   });
 
   test('插話：AI 講話中說「停一下，改成兩個」→ 打斷 AI，直接把「改成兩個」交給 AI', () async {
@@ -169,7 +189,7 @@ void main() {
       FakeInput.never, // AI 第二次講話時邊聽：沒人插話，唸完會被取消
       (_) async => null, // 之後沒開口 → 暫停
     ]);
-    final v = make(input, VoiceConversationSettings(continuous: true, keywords: const ['停一下']))
+    final v = make(input, VoiceConversationSettings(continuous: true, idleSeconds: 1, keywords: const ['停一下']))
       ..onBargeIn = () { barged = true; };
     await v.startTurn();
 
@@ -193,7 +213,7 @@ void main() {
       (_) async => null,
     ]);
     var barged = false;
-    final v = make(input, VoiceConversationSettings(continuous: true, keywords: const ['停一下']))
+    final v = make(input, VoiceConversationSettings(continuous: true, idleSeconds: 1, keywords: const ['停一下']))
       ..onBargeIn = () { barged = true; };
     await v.startTurn();
     expect(barged, false);

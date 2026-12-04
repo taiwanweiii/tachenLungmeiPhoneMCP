@@ -172,20 +172,38 @@ class VoiceOrchestrator {
     }
   }
 
-  /// 聽一句（講完停頓、或一直沒開口就結束）
+  /// 聽一句（講完停頓、或一直沒開口就結束）。
+  /// 「一直沒開口」從這裡開始算（也就是 AI 講完那一刻），滿 [VoiceConversationSettings.idleSeconds] 秒才算數：
+  /// 系統的語音辨識有時自己提早結束（iOS 幾秒沒聲音就回「沒聽到」），還沒到設定的秒數就重新開始聽，
+  /// 不會因為系統提早放棄就暫停連續對話。
   Future<String?> _listenOnce() async {
     await _output.stop();
-    _lastPartial = '';
-    await _input.startRecording(
-        options: ListenOptions(
-      endSilenceSeconds: settings.endSilenceSeconds,
-      idleSeconds: settings.idleSeconds,
-    ));
+    final deadline = DateTime.now().add(Duration(seconds: settings.idleSeconds));
     onRecordingChanged?.call(true);
-    final text = await _input.awaitResult();
-    onMicLevel?.call(0);
-    onRecordingChanged?.call(false);
-    return text;
+    try {
+      while (true) {
+        _lastPartial = '';
+        final left = deadline.difference(DateTime.now()).inMilliseconds / 1000;
+        await _input.startRecording(
+            options: ListenOptions(
+          endSilenceSeconds: settings.endSilenceSeconds,
+          idleSeconds: left.ceil().clamp(1, settings.idleSeconds),
+        ));
+        final text = await _input.awaitResult();
+        if (text != null && text.trim().isNotEmpty) return text;
+        if (_loopStopped) return null;
+        // 時間到了（留 0.8 秒誤差）才真的當作沒講話
+        if (DateTime.now().isAfter(deadline.subtract(const Duration(milliseconds: 800)))) {
+          return null;
+        }
+        // 稍等一下再重開，不要在辨識一直馬上失敗時空轉
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        if (_loopStopped) return null;
+      }
+    } finally {
+      onMicLevel?.call(0);
+      onRecordingChanged?.call(false);
+    }
   }
 
   /// 簡易模式：手動結束錄音，結果交給 [startTurn] 處理
