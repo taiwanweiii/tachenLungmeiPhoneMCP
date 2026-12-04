@@ -395,6 +395,35 @@ class ChatOrchestrator {
   final List<Map<String, dynamic>> _lastCaseEdits = [];
   List<Map<String, dynamic>> get lastCaseEdits => List.unmodifiable(_lastCaseEdits);
 
+  /// 這一輪 AI 對已選櫃子（還沒建單的新案件）的修改（edit_picked_cabinets，依呼叫順序）。
+  /// 每項：{action: remove／quantity／update, productNo, index?, quantity?, specs?}
+  final List<Map<String, dynamic>> _lastPickedEdits = [];
+  List<Map<String, dynamic>> get lastPickedEdits => List.unmodifiable(_lastPickedEdits);
+
+  /// edit_picked_cabinets 的參數整理成聊天頁要執行的一筆；動作不認得或缺品號回傳 null
+  @visibleForTesting
+  static Map<String, dynamic>? parsePickedEdit(Map<String, dynamic> a) {
+    final action = '${a['action'] ?? ''}'.trim().toLowerCase();
+    if (!const {'remove', 'quantity', 'update'}.contains(action)) return null;
+    final no = '${a['productNo'] ?? ''}'.trim();
+    if (no.isEmpty) return null;
+    final specs = a['specs'] is Map
+        ? Map<String, dynamic>.from(a['specs'] as Map)
+        : <String, dynamic>{};
+    for (final k in ['width', 'height', 'depth', 'direction', 'marginB']) {
+      if (a[k] != null && !specs.containsKey(k)) specs[k] = a[k];
+    }
+    final index = int.tryParse('${a['index'] ?? ''}');
+    final qty = int.tryParse('${a['quantity'] ?? ''}');
+    return {
+      'action': action,
+      'productNo': no,
+      if (index != null && index >= 1) 'index': index,
+      if (qty != null && qty >= 0) 'quantity': qty,
+      if (specs.isNotEmpty) 'specs': specs,
+    };
+  }
+
   /// 模型呼叫挑選工具時帶的「預先選好」內容（產品、數量、使用者已說的規格，或分不出來的候選）。
   /// 沒帶就是 null（畫面完整顯示目錄讓使用者自己選）。
   Map<String, dynamic>? _lastPickPreselect;
@@ -564,6 +593,7 @@ class ChatOrchestrator {
     _lastViewSize = null;
     _lastLoadedCase = null;
     _lastCaseEdits.clear();
+    _lastPickedEdits.clear();
     _lastPickPreselect = null;
     _lastPickAdds.clear();
     _lastOrderCabinets.clear();
@@ -774,6 +804,14 @@ class ChatOrchestrator {
                   .where((c) => c.type == 'text')
                   .map((c) => c.text ?? '')
                   .join('\n'));
+            }
+            if (fn.name == 'edit_picked_cabinets' && result?.isError != true) {
+              final edit = parsePickedEdit(callArgs);
+              if (edit != null) {
+                _lastPickedEdits.add(edit);
+                _t(TraceKind.answer, '修改已選櫃子：${edit['action']} ${edit['productNo']}',
+                    detail: const JsonEncoder.withIndent('  ').convert(edit));
+              }
             }
             if (fn.name == 'edit_case_cabinets' && result?.isError != true) {
               final edit = parseCaseEdit(callArgs);

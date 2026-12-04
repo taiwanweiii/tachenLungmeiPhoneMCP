@@ -658,3 +658,68 @@ bool orderMatchesPicked(List<dynamic> orderCabinets, List<PickedItem> picked) {
   }
   return true;
 }
+
+/// AI 用 edit_picked_cabinets 修改已選櫃子（還沒建單的新案件）：刪除、改數量、改規格。
+/// [edit]：{action: remove／quantity／update, productNo, index?, quantity?, specs?}。
+/// 同品號分成好幾項時用 index（第幾項，從 1 開始），沒帶就改最後一項。
+/// 回傳新的清單、規格改過要重新列給使用者看的那幾項（[respec]），找不到或參數不對時 [error] 是原因、清單不變。
+({List<PickedItem> items, List<PickedItem> respec, String? error}) applyPickedEdit(
+    List<PickedItem> picked, Map<String, dynamic> edit) {
+  final no = '${edit['productNo'] ?? ''}'.trim().toUpperCase();
+  final idxs = [
+    for (var i = 0; i < picked.length; i++)
+      if (picked[i].productNo.trim().toUpperCase() == no) i,
+  ];
+  ({List<PickedItem> items, List<PickedItem> respec, String? error}) fail(String m) =>
+      (items: picked, respec: const <PickedItem>[], error: m);
+  if (idxs.isEmpty) return fail('已選櫃子裡沒有 ${edit['productNo']}');
+  final index = edit['index'] is int ? edit['index'] as int : null;
+  if (index != null && (index < 1 || index > idxs.length)) {
+    return fail('${edit['productNo']} 只有 ${idxs.length} 項，沒有第 $index 項');
+  }
+  final at = idxs[(index ?? idxs.length) - 1];
+  final target = picked[at];
+  final out = List<PickedItem>.of(picked);
+  final qty = edit['quantity'] is int ? edit['quantity'] as int : null;
+
+  switch (edit['action']) {
+    case 'remove':
+      if (qty == null || qty >= target.quantity) {
+        out.removeAt(at);
+      } else if (qty > 0) {
+        out[at] = target.withQuantity(target.quantity - qty);
+      }
+      return (items: out, respec: const <PickedItem>[], error: null);
+    case 'quantity':
+      if (qty == null) return fail('沒說要改成幾個');
+      if (qty <= 0) {
+        out.removeAt(at);
+      } else {
+        out[at] = target.withQuantity(qty);
+      }
+      return (items: out, respec: const <PickedItem>[], error: null);
+    case 'update':
+      final specs = edit['specs'] is Map
+          ? Map<String, dynamic>.from(edit['specs'] as Map)
+          : <String, dynamic>{};
+      if (specs.isEmpty) return fail('沒說要改哪個規格');
+      // 改過的規格要重新跟網站核對（背景頁會算出新的實際值和價格）
+      final changed = PickedItem(target.productNo, target.name, target.quantity,
+          specs: {...target.specs, ...specs},
+          defaults: {
+            for (final e in target.defaults.entries)
+              if (!specs.containsKey(e.key)) e.key: e.value,
+          },
+          wall: target.wall);
+      out.removeAt(at);
+      // 改完跟另一項一樣（同品號、同規格、同一面牆）就合併數量
+      final same = out.indexWhere((p) => p.sameAs(changed));
+      if (same >= 0) {
+        out[same] = out[same].withQuantity(out[same].quantity + changed.quantity);
+        return (items: out, respec: [out[same]], error: null);
+      }
+      out.insert(at, changed);
+      return (items: out, respec: [changed], error: null);
+  }
+  return fail('不認得的動作：${edit['action']}');
+}

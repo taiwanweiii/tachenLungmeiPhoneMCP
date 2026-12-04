@@ -250,7 +250,7 @@ class _ChatPageState extends State<ChatPage> {
       });
       _scrollToBottom();
       // AI 認得的櫃子直接加進已選；分不出來的才跳目錄讓使用者選
-      unawaited(_addPickedByAi());
+      unawaited(_afterReplyPicked());
       if (_chat.lastPickRequested) _openPicker(preselect: _chat.lastPickPreselect);
       // AI 判斷使用者想看畫面／介面
       unawaited(_afterReplyCase());
@@ -814,6 +814,42 @@ class _ChatPageState extends State<ChatPage> {
       }
       if (wasSent) _sentPickedSig = pickedSignature(_picked);
       _specNotePending.addAll(adds);
+    });
+    _syncPickedToConfig();
+  }
+
+  /// AI 回覆後處理已選櫃子：先加（pick_product），再刪、改數量、改規格（edit_picked_cabinets）
+  Future<void> _afterReplyPicked() async {
+    await _addPickedByAi();
+    await _applyPickedEdits();
+  }
+
+  /// AI 的 edit_picked_cabinets 依序套到已選清單。改了規格的，背景頁算好後由 App 再列一次新規格
+  Future<void> _applyPickedEdits() async {
+    final edits = _chat.lastPickedEdits;
+    if (edits.isEmpty || !mounted) return;
+    final wasSent = !_pickedUnsent;
+    var items = List<PickedItem>.of(_picked);
+    final respec = <PickedItem>[];
+    for (final e in edits) {
+      final r = applyPickedEdit(items, e);
+      if (r.error != null) {
+        _showSnack(r.error!, isError: true);
+        continue;
+      }
+      items = r.items;
+      respec.addAll(r.respec);
+    }
+    setState(() {
+      _picked
+        ..clear()
+        ..addAll(items);
+      _pickedExpanded = true;
+      // AI 自己改的、它已經知道：原本沒有沒送出的變動，這次的也當作已送出
+      if (wasSent) _sentPickedSig = pickedSignature(_picked);
+      _specNotePending
+        ..removeWhere((p) => !_picked.any((x) => x.sameAs(p)))
+        ..addAll(respec);
     });
     _syncPickedToConfig();
   }
@@ -1908,7 +1944,7 @@ class _ChatPageState extends State<ChatPage> {
       _voice.speakReply(content);
       // 工具給的待辦連結（例如詢單頁）不自動開啟，訊息下方有按鈕，要看再按
       // AI 認得的櫃子直接加進已選；分不出來的才跳目錄讓使用者選
-      unawaited(_addPickedByAi());
+      unawaited(_afterReplyPicked());
       if (_chat.lastPickRequested) {
         unawaited(_openPicker(preselect: _chat.lastPickPreselect));
       }
