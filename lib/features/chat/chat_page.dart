@@ -526,6 +526,7 @@ class _ChatPageState extends State<ChatPage> {
     _scrollToBottom();
     // 確認前記下這張訂單的櫃子：建好後要比對背景頁算的是不是同一份
     final orderArgs = _chat.pendingOrderArgs;
+    _setSaving('建立案件中…');
     try {
       final (content: raw, :links) = await _chat.confirmPendingOrder();
       // 有「更新詢單」連結：App 會在背景自動存檔，不用使用者再開網頁（連結留著備用）
@@ -559,7 +560,8 @@ class _ChatPageState extends State<ChatPage> {
       if (autoSave) {
         // 不唸「請點連結」那一大段，存檔結果出來會再唸一次
         _voice.speakReply('已建立案件，櫃子和價格正在自動存檔');
-        unawaited(_autoSaveCabinets(links, direct: direct));
+        _setSaving('櫃子與價格存檔中…');
+        await _autoSaveCabinets(links, direct: direct);
       } else {
         _voice.speakReply(content);
       }
@@ -575,9 +577,40 @@ class _ChatPageState extends State<ChatPage> {
         ));
         _isLoading = false;
       });
+    } finally {
+      _setSaving(null);
     }
     _scrollToBottom();
   }
+
+  /// 存檔中的遮罩：轉圈圈＋「儲存中，請勿關閉頁面」，存完才能操作。[text] 是現在在做什麼，null＝拿掉
+  String? _savingText;
+  void _setSaving(String? text) {
+    if (!mounted || _savingText == text) return;
+    setState(() => _savingText = text);
+  }
+
+  Widget _savingOverlay(ThemeData theme) => Positioned.fill(
+        child: Stack(children: [
+          const ModalBarrier(dismissible: false, color: Colors.black54),
+          Center(
+            child: Card(
+              margin: const EdgeInsets.symmetric(horizontal: 40),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(28, 24, 28, 22),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const SizedBox(width: 44, height: 44, child: CircularProgressIndicator(strokeWidth: 4)),
+                  const SizedBox(height: 18),
+                  Text('儲存中，請勿關閉頁面',
+                      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 6),
+                  Text(_savingText ?? '', style: TextStyle(color: theme.colorScheme.outline)),
+                ]),
+              ),
+            ),
+          ),
+        ]),
+      );
 
   /// 建單成功後，把櫃子與價格自動存進案件：在看不見的背景配置頁載入案件、
   /// 套入櫃子、算好價格後直接「更新詢單」，不用再點連結到網頁按。
@@ -1616,6 +1649,7 @@ class _ChatPageState extends State<ChatPage> {
     final ok = await _confirmCaseSaveDialog(c.caseNo, w.label, rows, price);
     if (ok != true || !mounted) return false;
     setState(() => _caseBusy = true);
+    _setSaving('案件 ${c.caseNo} 存檔中…');
     try {
       final r = await _quote.updateCase();
       if (!mounted) return false;
@@ -1637,6 +1671,7 @@ class _ChatPageState extends State<ChatPage> {
       _addCaseMessage('⚠️ 案件 ${c.caseNo} 存檔失敗：$e', error: true);
       return false;
     } finally {
+      _setSaving(null);
       if (mounted) setState(() => _caseBusy = false);
     }
   }
@@ -1778,7 +1813,13 @@ class _ChatPageState extends State<ChatPage> {
     final label = roomId.isEmpty ? '' : '空間 $roomId／櫃組 $closetId';
     final ok = await _confirmCaseSaveDialog(caseNo, label, rows, price);
     if (ok != true || !mounted) return;
-    final r = await web.updateCase();
+    _setSaving('案件 $caseNo 存檔中…');
+    final Map<String, dynamic> r;
+    try {
+      r = await web.updateCase();
+    } finally {
+      _setSaving(null);
+    }
     if (!mounted) return;
     if (r['ok'] == true) {
       final p = r['price'];
@@ -2256,11 +2297,15 @@ class _ChatPageState extends State<ChatPage> {
 
     // 背景頁（案件的暫存畫面）叫到最上面時，返回鍵先把它收起來，不要離開聊天頁
     return PopScope(
-      canPop: !_quote.shown,
+      // 存檔中不能離開；案件的暫存畫面開著時返回鍵先收起畫面
+      canPop: !_quote.shown && _savingText == null,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _quote.hideShown();
+        if (!didPop && _savingText == null) _quote.hideShown();
       },
-      child: _buildScaffold(context, theme, status, epName, skill),
+      child: Stack(children: [
+        _buildScaffold(context, theme, status, epName, skill),
+        if (_savingText != null) _savingOverlay(theme),
+      ]),
     );
   }
 
