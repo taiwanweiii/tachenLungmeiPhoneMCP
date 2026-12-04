@@ -42,7 +42,26 @@ void main() {
       expect(r.items.map((x) => x.productNo), ['A01', 'A02']); // 位置不變
     });
 
-    test('改完跟另一項一樣就合併數量', () {
+    test('實際情況：A07 ×2 說「一個要 45、一個要 60」→ 拆成兩項', () {
+      const a07 = PickedItem('A07', '單門收納櫃/2抽屜', 2, specs: {'width': 450});
+      var items = [a01, a07];
+      var r = applyPickedEdit(items, {'action': 'update', 'productNo': 'A07', 'index': 1, 'specs': {'width': 450}});
+      expect(r.error, isNull);
+      items = r.items;
+      r = applyPickedEdit(items, {'action': 'update', 'productNo': 'A07', 'index': 2, 'specs': {'width': 600}});
+      expect(r.error, isNull);
+      final a07s = r.items.where((p) => p.productNo == 'A07').toList();
+      expect(a07s.map((p) => '${p.specs['width']}×${p.quantity}'), ['450×1', '600×1']);
+      expect(r.respec.single.specs['width'], 600);
+    });
+
+    test('只改其中幾個（沒指定第幾個）：帶 quantity 拆出來', () {
+      const a07 = PickedItem('A07', '單門收納櫃/2抽屜', 3, specs: {'width': 450});
+      final r = applyPickedEdit([a07], {'action': 'update', 'productNo': 'A07', 'quantity': 1, 'specs': {'width': 600}});
+      expect(r.items.map((p) => '${p.specs['width']}×${p.quantity}'), ['450×2', '600×1']);
+    });
+
+    test('拆出來跟另一項一樣就合併數量', () {
       const b = PickedItem('A01', '單門衣櫃', 1, specs: {'width': 450});
       final r = applyPickedEdit([a01, b], {
         'action': 'update',
@@ -50,14 +69,16 @@ void main() {
         'index': 1,
         'specs': {'width': 450},
       });
-      expect(r.items.single.quantity, 3);
+      expect(r.items.map((p) => '${p.specs['width']}×${p.quantity}'), ['600×1', '450×2']);
     });
 
-    test('同品號好幾項：用第幾項指定，沒指定改最後一項；找不到回錯誤、清單不變', () {
-      var r = applyPickedEdit([a01, a01Left], {'action': 'remove', 'productNo': 'A01', 'index': 1});
-      expect(r.items.single.wall, 'left');
+    test('第幾個照個數算（A01 ×2 是第 1、2 個，左牆那個是第 3 個）；超過回錯誤、清單不變', () {
+      var r = applyPickedEdit([a01, a01Left], {'action': 'remove', 'productNo': 'A01', 'index': 3});
+      expect(r.items.single.wall, isNull); // 刪的是左牆那個
+      r = applyPickedEdit([a01, a01Left], {'action': 'remove', 'productNo': 'A01', 'index': 1});
+      expect(r.items.map((p) => '${p.wall}×${p.quantity}'), ['null×1', 'left×1']); // 只少一個
       r = applyPickedEdit([a01, a01Left], {'action': 'remove', 'productNo': 'A01'});
-      expect(r.items.single.wall, isNull);
+      expect(r.items.single.wall, isNull); // 沒指定：刪最後一項
       r = applyPickedEdit([a01], {'action': 'remove', 'productNo': 'B01'});
       expect(r.error, contains('B01'));
       expect(r.items, [a01]);

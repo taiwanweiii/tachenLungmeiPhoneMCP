@@ -667,7 +667,11 @@ bool orderMatchesPicked(List<dynamic> orderCabinets, List<PickedItem> picked) {
 
 /// AI 用 edit_picked_cabinets 修改已選櫃子（還沒建單的新案件）：刪除、改數量、改規格。
 /// [edit]：{action: remove／quantity／update, productNo, index?, quantity?, specs?}。
-/// 同品號分成好幾項時用 index（第幾項，從 1 開始），沒帶就改最後一項。
+///
+/// index 是「同品號的第幾個」，照個數算（例如 A07 ×2 是第 1、第 2 個），跟講話的習慣一樣：
+/// 「一個要 45、一個要 60」＝ index 1 改 45、index 2 改 60。只改其中幾個時把那幾個拆成另一項，
+/// 拆出來跟別項一模一樣就合併。沒帶 index：改最後一項（update 帶 quantity＝只改其中幾個）。
+///
 /// 回傳新的清單、規格改過要重新列給使用者看的那幾項（[respec]），找不到或參數不對時 [error] 是原因、清單不變。
 ({List<PickedItem> items, List<PickedItem> respec, String? error}) applyPickedEdit(
     List<PickedItem> picked, Map<String, dynamic> edit) {
@@ -678,24 +682,55 @@ bool orderMatchesPicked(List<dynamic> orderCabinets, List<PickedItem> picked) {
   ];
   ({List<PickedItem> items, List<PickedItem> respec, String? error}) fail(String m) =>
       (items: picked, respec: const <PickedItem>[], error: m);
+  ({List<PickedItem> items, List<PickedItem> respec, String? error}) ok(List<PickedItem> items,
+          [List<PickedItem> respec = const []]) =>
+      (items: items, respec: respec, error: null);
   if (idxs.isEmpty) return fail('已選櫃子裡沒有 ${edit['productNo']}');
+
+  final units = idxs.fold<int>(0, (s, i) => s + picked[i].quantity);
   final index = edit['index'] is int ? edit['index'] as int : null;
-  if (index != null && (index < 1 || index > idxs.length)) {
-    return fail('${edit['productNo']} 只有 ${idxs.length} 項，沒有第 $index 項');
+  if (index != null && (index < 1 || index > units)) {
+    return fail('${edit['productNo']} 只有 $units 個，沒有第 $index 個');
   }
-  final at = idxs[(index ?? idxs.length) - 1];
+  final qty = edit['quantity'] is int ? edit['quantity'] as int : null;
+
+  // 指定的是哪一項：有 index 就照個數數到那一個所在的項；沒有就最後一項
+  var at = idxs.last;
+  if (index != null) {
+    var n = 0;
+    for (final i in idxs) {
+      n += picked[i].quantity;
+      if (index <= n) {
+        at = i;
+        break;
+      }
+    }
+  }
   final target = picked[at];
   final out = List<PickedItem>.of(picked);
-  final qty = edit['quantity'] is int ? edit['quantity'] as int : null;
+
+  /// 把 [moved] 放進清單：跟現有某項一樣就合併數量，不然插在 [pos]
+  PickedItem place(PickedItem moved, int pos) {
+    final same = out.indexWhere((p) => p.sameAs(moved));
+    if (same >= 0) {
+      out[same] = out[same].withQuantity(out[same].quantity + moved.quantity);
+      return out[same];
+    }
+    out.insert(pos, moved);
+    return moved;
+  }
 
   switch (edit['action']) {
     case 'remove':
-      if (qty == null || qty >= target.quantity) {
+      // 有 index：刪那一個；有 quantity：少幾個；都沒有：整項刪掉
+      final drop = index != null ? (qty ?? 1) : qty;
+      if (drop == null || drop >= target.quantity) {
         out.removeAt(at);
-      } else if (qty > 0) {
-        out[at] = target.withQuantity(target.quantity - qty);
+      } else if (drop > 0) {
+        out[at] = target.withQuantity(target.quantity - drop);
       }
-      return (items: out, respec: const <PickedItem>[], error: null);
+      return ok(out);
+
     case 'quantity':
       if (qty == null) return fail('沒說要改成幾個');
       if (qty <= 0) {
@@ -703,29 +738,30 @@ bool orderMatchesPicked(List<dynamic> orderCabinets, List<PickedItem> picked) {
       } else {
         out[at] = target.withQuantity(qty);
       }
-      return (items: out, respec: const <PickedItem>[], error: null);
+      return ok(out);
+
     case 'update':
       final specs = edit['specs'] is Map
           ? Map<String, dynamic>.from(edit['specs'] as Map)
           : <String, dynamic>{};
       if (specs.isEmpty) return fail('沒說要改哪個規格');
+      // 改幾個：指定第幾個＝那一個（或從那個起 quantity 個）；沒指定＝帶 quantity 就那幾個，否則整項
+      final n = (index != null ? (qty ?? 1) : (qty ?? target.quantity)).clamp(1, target.quantity);
       // 改過的規格要重新跟網站核對（背景頁會算出新的實際值和價格）
-      final changed = PickedItem(target.productNo, target.name, target.quantity,
+      final changed = PickedItem(target.productNo, target.name, n,
           specs: {...target.specs, ...specs},
           defaults: {
             for (final e in target.defaults.entries)
               if (!specs.containsKey(e.key)) e.key: e.value,
           },
           wall: target.wall);
-      out.removeAt(at);
-      // 改完跟另一項一樣（同品號、同規格、同一面牆）就合併數量
-      final same = out.indexWhere((p) => p.sameAs(changed));
-      if (same >= 0) {
-        out[same] = out[same].withQuantity(out[same].quantity + changed.quantity);
-        return (items: out, respec: [out[same]], error: null);
+      if (n >= target.quantity) {
+        out.removeAt(at);
+        return ok(out, [place(changed, at)]);
       }
-      out.insert(at, changed);
-      return (items: out, respec: [changed], error: null);
+      // 只改其中幾個：原本那項少 n 個，改過的拆成另一項接在後面
+      out[at] = target.withQuantity(target.quantity - n);
+      return ok(out, [place(changed, at + 1)]);
   }
   return fail('不認得的動作：${edit['action']}');
 }
