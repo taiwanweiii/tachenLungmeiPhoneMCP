@@ -1201,6 +1201,15 @@ class _ChatPageState extends State<ChatPage> {
   /// 進入案件（剛建立的那面牆優先顯示）。正在看別的案件、還有修改沒存時先問；使用者取消回傳 false
   Future<bool> _enterCase(LoadedCase loaded, {CaseWall? wall}) async {
     final cur = _case;
+    // 一次只處理一個案件：現在是還沒建單的新案件（下面有已選櫃子），切換前先問，確認後清掉
+    if (cur == null && _picked.isNotEmpty) {
+      if (!await _confirmDropNewCase(loaded.caseNo)) {
+        _addCaseMessage('已取消切換，繼續目前的新案件');
+        return false;
+      }
+      if (!mounted) return false;
+      _dropNewCase();
+    }
     final same = cur != null && cur.caseNo.toUpperCase() == loaded.caseNo.toUpperCase();
     final last = _lastCaseWall;
     var idx = -1;
@@ -1523,6 +1532,41 @@ class _ChatPageState extends State<ChatPage> {
     if (!mounted) return;
     setState(() => _messages.add(ChatMessage(text: text, isUser: false, isError: error)));
     _scrollToBottom();
+  }
+
+  /// 新案件（還沒建單的已選櫃子）要被切換掉：問要不要清掉。確定回傳 true
+  Future<bool> _confirmDropNewCase(String toCaseNo) async {
+    final total = _picked.fold<int>(0, (s, p) => s + p.quantity);
+    final no = _newCaseNo ?? '';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.swap_horiz, size: 32),
+        title: Text('切換到案件 $toCaseNo？'),
+        content: Text('新案件${no.isEmpty ? '' : '（暫編 $no）'}還有 $total 個櫃子沒建單，'
+            '一次只能處理一個案件，切換後這些櫃子會清掉。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('清掉並切換'),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  /// 清掉還沒建單的新案件（已選櫃子、規格提示、記著的客戶）；背景頁接著會換去載入案件
+  void _dropNewCase() {
+    setState(() {
+      _picked.clear();
+      _sentPickedSig = '';
+      _specNotePending.clear();
+    });
+    _chat.forgetOrderCustomer();
+    unawaited(GetIt.instance<CabinetWebController>().syncCabinets(const []));
   }
 
   /// 正在看的案件有修改沒存：先問要存檔、不存、還是取消。可以繼續（[doing]）回傳 true
