@@ -170,6 +170,8 @@ class _ChatPageState extends State<ChatPage> {
     };
     // 配置畫面按「發送到聊天」：把排好的櫃子（含位置）組成一則訊息送進聊天
     GetIt.instance<CabinetWebController>().onSendToChat = _onSendToChat;
+    GetIt.instance<CabinetWebController>().onSaveRequested = _onWebSaveRequested;
+    _quote.onSaveRequested = _onWebSaveRequested;
     _quote.onSynced = _onQuoteSynced;
     _quote.addListener(_onQuoteChanged);
     // 除錯版才有：自動化測試用的輸入口（可輸入中文），release 不會啟用
@@ -1455,13 +1457,41 @@ class _ChatPageState extends State<ChatPage> {
     }
     final price = dry['price'] is num ? dry['price'] as num : _casePrice;
     final rows = _caseRows ?? const <CaseRow>[];
-    final ok = await showDialog<bool>(
+    final ok = await _confirmCaseSaveDialog(c.caseNo, w.label, rows, price);
+    if (ok != true || !mounted) return false;
+    setState(() => _caseBusy = true);
+    try {
+      final r = await _quote.updateCase();
+      if (!mounted) return false;
+      if (r['ok'] == true) {
+        setState(() => _caseDirty = false);
+        _cacheCaseWall();
+        final p = r['price'];
+        _addCaseMessage('✅ 案件 ${c.caseNo}（${w.label}）已更新'
+            '${p is num ? '，NT\$ ${_PickedPanel._money(p)}' : ''}');
+        _voice.speakReply('案件已更新');
+        return true;
+      }
+      _addCaseMessage('⚠️ 案件 ${c.caseNo} 存檔失敗：${r['message'] ?? '未知原因'}', error: true);
+      return false;
+    } catch (e) {
+      _addCaseMessage('⚠️ 案件 ${c.caseNo} 存檔失敗：$e', error: true);
+      return false;
+    } finally {
+      if (mounted) setState(() => _caseBusy = false);
+    }
+  }
+
+  /// 存檔前的確認：列出這面牆的櫃子和新金額，按「確認存檔」回傳 true
+  Future<bool?> _confirmCaseSaveDialog(
+      String caseNo, String wallLabel, List<CaseRow> rows, num? price) {
+    return showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('更新案件 ${c.caseNo}？'),
+        title: Text('更新案件 $caseNo？'),
         content: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('${w.label}・共 ${rows.length} 件', style: const TextStyle(fontWeight: FontWeight.w600)),
+            Text('$wallLabel・共 ${rows.length} 件', style: const TextStyle(fontWeight: FontWeight.w600)),
             const SizedBox(height: 6),
             for (final r in rows)
               Padding(
@@ -1487,28 +1517,6 @@ class _ChatPageState extends State<ChatPage> {
         ],
       ),
     );
-    if (ok != true || !mounted) return false;
-    setState(() => _caseBusy = true);
-    try {
-      final r = await _quote.updateCase();
-      if (!mounted) return false;
-      if (r['ok'] == true) {
-        setState(() => _caseDirty = false);
-        _cacheCaseWall();
-        final p = r['price'];
-        _addCaseMessage('✅ 案件 ${c.caseNo}（${w.label}）已更新'
-            '${p is num ? '，NT\$ ${_PickedPanel._money(p)}' : ''}');
-        _voice.speakReply('案件已更新');
-        return true;
-      }
-      _addCaseMessage('⚠️ 案件 ${c.caseNo} 存檔失敗：${r['message'] ?? '未知原因'}', error: true);
-      return false;
-    } catch (e) {
-      _addCaseMessage('⚠️ 案件 ${c.caseNo} 存檔失敗：$e', error: true);
-      return false;
-    } finally {
-      if (mounted) setState(() => _caseBusy = false);
-    }
   }
 
   void _addCaseMessage(String text, {bool error = false}) {
@@ -1546,9 +1554,58 @@ class _ChatPageState extends State<ChatPage> {
     return false;
   }
 
+  /// 網頁按了「更新詢單」（在 App 裡看既有案件時網頁不自己存）：
+  /// - 背景頁（正在改的案件）：畫面已經收起，[_showCaseOnScreen] 重讀畫面上的修改後走 App 的存檔（摘要＋確認）
+  /// - 一般配置視窗：在這裡演練、列摘要，使用者確認後才存
+  bool _saveAfterShow = false;
+
+  void _onWebSaveRequested(CabinetWebController web, Map<String, dynamic> data) {
+    if (identical(web, _quote)) {
+      _saveAfterShow = true;
+      return;
+    }
+    unawaited(_saveVisibleCase(web, data));
+  }
+
+  Future<void> _saveVisibleCase(CabinetWebController web, Map<String, dynamic> data) async {
+    final caseNo = '${data['caseNo'] ?? web.caseNo ?? ''}';
+    final roomId = '${data['roomId'] ?? ''}';
+    final closetId = '${data['closetId'] ?? ''}';
+    final dry = await web.updateCase(dryRun: true);
+    if (!mounted) return;
+    if (dry['ok'] != true) {
+      _addCaseMessage('⚠️ 案件 $caseNo 不能存檔：${dry['message'] ?? '未知原因'}', error: true);
+      return;
+    }
+    final s = await web.getState();
+    if (!mounted) return;
+    final rows = [for (final c in parseConfigCabinets(s['cabinets'])) CaseRow.fromConfig(c)];
+    final price = dry['price'] is num ? dry['price'] as num : (s['price'] is num ? s['price'] as num : null);
+    final label = roomId.isEmpty ? '' : '空間 $roomId／櫃組 $closetId';
+    final ok = await _confirmCaseSaveDialog(caseNo, label, rows, price);
+    if (ok != true || !mounted) return;
+    final r = await web.updateCase();
+    if (!mounted) return;
+    if (r['ok'] == true) {
+      final p = r['price'];
+      _addCaseMessage('✅ 案件 $caseNo${label.isEmpty ? '' : '（$label）'}已更新'
+          '${p is num ? '，NT\$ ${_PickedPanel._money(p)}' : ''}');
+      _voice.speakReply('案件已更新');
+      // 正在看同一張單：資料庫變了，快取作廢；沒有修改中的話重讀目前這面牆
+      final c = _case;
+      if (c != null && c.caseNo.toUpperCase() == caseNo.toUpperCase()) {
+        _caseCache.clear();
+        if (!_caseDirty) unawaited(_loadCaseWall(force: true));
+      }
+    } else {
+      _addCaseMessage('⚠️ 案件 $caseNo 存檔失敗：${r['message'] ?? '未知原因'}', error: true);
+    }
+  }
+
   /// 看畫面：把背景頁叫到最上面（就是目前暫存、還沒存的樣子，不重新載入）。
   /// 使用者可以直接在畫面上改；按返回後重讀，有變動就標成「有修改沒存」，在網頁上按了更新詢單就當作已存
   Future<void> _showCaseOnScreen() async {
+    _saveAfterShow = false;
     final c = _case;
     final w = _caseWallNow;
     if (c == null || w == null) return;
@@ -1574,6 +1631,11 @@ class _ChatPageState extends State<ChatPage> {
         setState(() => _caseDirty = true);
       }
     } catch (_) {}
+    // 在畫面上按了「更新詢單」：走 App 的存檔（摘要＋確認）
+    if (_saveAfterShow && mounted) {
+      _saveAfterShow = false;
+      await _caseSave();
+    }
   }
 
   /// 離開案件：回到已選櫃子，背景頁改回算已選櫃子。[ask] 有修改沒存時先問；
@@ -2358,6 +2420,8 @@ class _ChatPageState extends State<ChatPage> {
     _chat.progress.removeListener(_onProgress);
     GetIt.instance<CabinetWebController>().onCabinetsChanged = null;
     GetIt.instance<CabinetWebController>().onSendToChat = null;
+    GetIt.instance<CabinetWebController>().onSaveRequested = null;
+    _quote.onSaveRequested = null;
     _testInputTimer?.cancel();
     _quote.onSynced = null;
     _quote.removeListener(_onQuoteChanged);

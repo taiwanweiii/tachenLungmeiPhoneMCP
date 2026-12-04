@@ -38,6 +38,35 @@ void main() {
       expect(bg.shown, isFalse);
     });
 
+    test('畫面上按「更新詢單」：網頁不自己存，App 收起畫面、交給聊天頁確認後再存', () async {
+      final bg = CabinetWebController(session, background: true);
+      await bg.openCase('2612006');
+      CabinetWebController? from;
+      Map<String, dynamic>? got;
+      bg.onSaveRequested = (w, d) {
+        from = w;
+        got = d;
+      };
+      final f = bg.showUntilClosed('x');
+      bg.onBridgeEvent({
+        'type': 'saveRequested',
+        'data': {'caseNo': '2612006', 'roomId': 'A', 'closetId': '1'},
+      });
+      await f;
+      expect(bg.shown, isFalse);
+      expect(from, same(bg));
+      expect(got?['closetId'], '1');
+
+      // 一般配置視窗：縮小，一樣交給聊天頁
+      final main = CabinetWebController(session);
+      await main.openCase('2612006');
+      var called = 0;
+      main.onSaveRequested = (_, __) => called++;
+      main.onBridgeEvent({'type': 'saveRequested', 'data': {'caseNo': '2612006'}});
+      expect(called, 1);
+      expect(main.mode, CabinetPanelMode.mini);
+    });
+
     test('背景頁沒開、或不是背景頁：不顯示', () async {
       final bg = CabinetWebController(session, background: true);
       await bg.showUntilClosed('x');

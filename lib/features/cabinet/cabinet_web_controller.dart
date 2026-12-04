@@ -249,6 +249,9 @@ class CabinetWebController extends ChangeNotifier {
   /// 聊天頁用它組成一則訊息送給 AI。
   void Function(Map<String, dynamic> data)? onSendToChat;
 
+  /// 在 App 裡看既有案件時按了網頁的「更新詢單」：網頁不自己存，交給 App 列出修改摘要、確認後才存
+  void Function(CabinetWebController web, Map<String, dynamic> data)? onSaveRequested;
+
   Future<void> _applyPrefillOrderInfo() async {
     final pre = prefillOrderInfo;
     if (pre == null) return;
@@ -871,6 +874,16 @@ class CabinetWebController extends ChangeNotifier {
       case 'saved':
         lastSaved = data;
         break;
+      case 'saveRequested':
+        // 網頁的「更新詢單」：收起畫面，交給 App 確認後再存
+        _events.add(CabinetEvent(type, data));
+        if (background) {
+          hideShown();
+        } else {
+          minimize();
+        }
+        onSaveRequested?.call(this, data);
+        return;
       case 'sendToChat':
         // 「發送到聊天」：不儲存案件，把櫃子排列交給聊天頁，視窗收起讓使用者看到聊天
         _events.add(CabinetEvent(type, data));
