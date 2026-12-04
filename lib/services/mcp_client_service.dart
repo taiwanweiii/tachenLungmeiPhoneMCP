@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../core/config/app_config.dart';
 import '../models/mcp_models.dart';
 import '../models/mcp_server_model.dart';
+import 'debug_log.dart';
 
 /// 單台 MCP Server 的檢查結果；error 為 null 代表成功
 typedef McpServerCheck = ({McpServerModel server, String? error});
@@ -284,6 +285,8 @@ class McpClientService {
   Options _optionsFor(McpServerModel m) => Options(
         headers: {
           ..._keyHeader(m),
+          // 除錯紀錄：讓 MCP 記的工具呼叫串到 App 的同一段對話、同一回合
+          ...DebugLog.headers(),
           'Content-Type': 'application/json',
           'Accept': 'application/json, text/event-stream',
           'Mcp-Session-Id': _sessionFor(m),

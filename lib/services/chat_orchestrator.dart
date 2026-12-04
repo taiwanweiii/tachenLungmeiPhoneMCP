@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import '../models/ollama_models.dart';
@@ -8,6 +9,7 @@ import '../core/utils/link_launcher.dart';
 import '../features/cabinet/cabinet_web_controller.dart' show PickedItem;
 import '../features/cabinet/case_wall.dart';
 import '../features/cabinet/wall.dart';
+import 'debug_log.dart';
 import 'mcp_client_service.dart';
 import 'ollama_service.dart';
 
@@ -33,7 +35,12 @@ class ChatOrchestrator {
   Function(String)? onLog;
   Function(String toolName, String args, String result)? onToolCall;
 
-  ChatOrchestrator(this._ollama, this._mcp);
+  ChatOrchestrator(this._ollama, this._mcp) {
+    // 除錯紀錄經 MCP 的內部工具寫進資料庫（App_debug_log）
+    DebugLog.sender = (entries) async {
+      await _mcp.callToolAsync('app_debug_log', {'entries': entries});
+    };
+  }
 
   // ── 初始化 ────────────────────────────────────────────
   Future<void> initializeAsync({
@@ -604,13 +611,35 @@ class ChatOrchestrator {
         detail: (aiNote == null || aiNote.isEmpty)
             ? userMessage
             : '$userMessage\n\n（另附只給模型看的備註）\n$aiNote');
+    // 除錯紀錄：新的一回合、使用者說了什麼（含只給模型看的備註）
+    DebugLog.newTurn();
+    DebugLog.model = _ollama.modelLabel;
+    DebugLog.add('user_message',
+        summary: userMessage,
+        payload: {'message': userMessage, 'aiNote': aiNote, 'voice': voice});
+    String? finalReply;
+    Object? failure;
     try {
-      return await _sendMessageTraced(userMessage, trace, aiNote: aiNote);
+      final r = await _sendMessageTraced(userMessage, trace, aiNote: aiNote);
+      finalReply = r.content;
+      return r;
     } catch (e) {
       trace.add(TraceKind.error, '處理失敗', detail: '$e');
+      failure = e;
       rethrow;
     } finally {
       progress.value = null;
+      // 一回合結束：最後回覆＋完整推理過程，連同這回合的紀錄一起送出（不等）
+      DebugLog.add(failure == null ? 'turn_summary' : 'error',
+          summary: failure == null ? (finalReply ?? '') : '處理失敗：$failure',
+          payload: {
+            'reply': finalReply,
+            'error': failure?.toString(),
+            'trace': DebugLog.traceJson(trace),
+          },
+          durationMs: trace.total.inMilliseconds,
+          isError: failure != null || trace.hasProblem);
+      unawaited(DebugLog.flush());
     }
   }
 
@@ -684,13 +713,36 @@ class ChatOrchestrator {
               '${i == 0 && systemPrompt.isNotEmpty ? '\n\n【系統提示】\n${_clip(systemPrompt)}' : ''}');
 
       progress.value = usedToolNames.isEmpty && i == 0 ? '思考中…' : '整理回答中…';
+      // 重試時多一句提醒（不寫進對話紀錄）
+      final sendMessages = _nudge != null
+          ? [..._history, OllamaMessage(role: 'user', content: _nudge)]
+          : _history;
+      // 除錯紀錄：這一輪送給 AI 的完整上下文（系統提示、整段對話、可用的工具）
+      DebugLog.add('ai_request',
+          summary: '第 ${i + 1} 輪：送出 ${sendMessages.length} 則訊息、${tools.length} 個工具',
+          payload: {
+            'round': i + 1,
+            'model': _ollama.modelLabel,
+            'messages': [for (final m in sendMessages) m.toJson()],
+            'tools': [for (final t in tools) t.toJson()],
+          });
+      final askedAt = DateTime.now();
       final response = await _ollama.chatAsync(
-        // 重試時多一句提醒（不寫進對話紀錄）
-        messages: _nudge != null
-            ? [..._history, OllamaMessage(role: 'user', content: _nudge)]
-            : _history,
+        messages: sendMessages,
         tools:    tools.isNotEmpty ? tools : null,
       );
+      // 除錯紀錄：AI 這一輪的回覆（思考內容、要呼叫的工具、文字）
+      DebugLog.add('ai_response',
+          summary: response == null
+              ? '第 ${i + 1} 輪：AI 沒有回傳'
+              : (response.toolCalls?.isNotEmpty ?? false)
+                  ? '第 ${i + 1} 輪：呼叫 ${response.toolCalls!.map((c) => c.function.name).join('、')}'
+                  : '第 ${i + 1} 輪：${response.content ?? ''}',
+          payload: response == null
+              ? null
+              : {...response.toJson(), if (response.thinking != null) 'thinking': response.thinking},
+          durationMs: DateTime.now().difference(askedAt).inMilliseconds,
+          isError: response == null);
       _nudge = null;
       if (response == null) {
         _t(TraceKind.error, '模型沒有回傳任何訊息');
@@ -1145,6 +1197,7 @@ class ChatOrchestrator {
   void forgetOrderCustomer() => _lastCustomer = null;
 
   void clearHistory() {
+    DebugLog.newSession(); // 清除對話＝新的一段
     _history.removeWhere((m) => m.role != 'system');
     _pendingOrderArgs = null;
     _lastCustomer = null;

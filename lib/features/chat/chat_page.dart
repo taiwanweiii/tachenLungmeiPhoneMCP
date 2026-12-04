@@ -22,6 +22,7 @@ import '../cabinet/case_panel.dart';
 import '../cabinet/case_wall_picker.dart';
 import '../cabinet/wall.dart';
 import '../../services/web_session.dart';
+import '../../services/debug_log.dart';
 import '../cabinet/cabinet_web_controller.dart';
 import '../cabinet/cabinet_draft_flow.dart';
 import '../cabinet/dock_region.dart';
@@ -649,6 +650,10 @@ class _ChatPageState extends State<ChatPage> {
             '請按下面的按鈕到網頁按「更新詢單」');
       }
     }
+    if (lines.isNotEmpty) {
+      DebugLog.appAction('建單後自動存檔：${lines.join(' ／ ')}',
+          payload: {'lines': lines, 'failed': [for (final f in failed) f.url]}, isError: failed.isNotEmpty);
+    }
     if (!mounted || lines.isEmpty) return;
     setState(() => _messages.add(ChatMessage(
           text: lines.join('\n\n'),
@@ -815,6 +820,8 @@ class _ChatPageState extends State<ChatPage> {
       if (wasSent) _sentPickedSig = pickedSignature(_picked);
       _specNotePending.addAll(adds);
     });
+    DebugLog.appAction('加進已選：${adds.map((p) => p.label).join('、')}',
+        payload: {'added': [for (final p in adds) p.label], 'picked': [for (final p in _picked) p.forAi]});
     _syncPickedToConfig();
   }
 
@@ -851,6 +858,8 @@ class _ChatPageState extends State<ChatPage> {
         ..removeWhere((p) => !_picked.any((x) => x.sameAs(p)))
         ..addAll(respec);
     });
+    DebugLog.appAction('修改已選：${edits.map((e) => '${e['action']} ${e['productNo']}').join('、')}',
+        payload: {'edits': edits, 'picked': [for (final p in _picked) p.forAi]});
     _syncPickedToConfig();
   }
 
@@ -1339,6 +1348,11 @@ class _ChatPageState extends State<ChatPage> {
           : loaded;
       _caseWall = idx;
     });
+    if (!same) {
+      DebugLog.appAction('進入案件 ${loaded.caseNo}（${loaded.stateLabel}）',
+          caseNo: loaded.caseNo,
+          payload: {'customer': loaded.customer, 'state': loaded.state, 'walls': loaded.walls.length});
+    }
     // 同一張單、同一面牆已經讀過（或正在讀）：不要重讀，免得把還沒存的修改洗掉
     if (!(sameWall && (_caseRows != null || _caseLoading))) unawaited(_loadCaseWall());
     return true;
@@ -1576,8 +1590,11 @@ class _ChatPageState extends State<ChatPage> {
         _addCaseMessage('✅ 案件 ${c.caseNo}（${w.label}）已更新'
             '${p is num ? '，NT\$ ${_PickedPanel._money(p)}' : ''}');
         _voice.speakReply('案件已更新');
+        DebugLog.appAction('案件 ${c.caseNo}（${w.label}）存檔成功',
+            caseNo: c.caseNo, payload: {'price': p, 'cabinets': [for (final r in rows) '${r.productNo} ${r.specText}']});
         return true;
       }
+      DebugLog.appAction('案件 ${c.caseNo} 存檔失敗：${r['message']}', caseNo: c.caseNo, payload: r, isError: true);
       _addCaseMessage('⚠️ 案件 ${c.caseNo} 存檔失敗：${r['message'] ?? '未知原因'}', error: true);
       return false;
     } catch (e) {
