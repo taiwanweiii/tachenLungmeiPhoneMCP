@@ -76,7 +76,9 @@ class PickedItem {
   String get label {
     final tag = wallTagOf(wall);
     final extra = [if (tag.isNotEmpty) tag, if (specText.isNotEmpty) specText].join('・');
-    return '$productNo $name ×$quantity${extra.isEmpty ? '' : '（$extra）'}';
+    // 沒有品名（AI 只給品號）時不要顯示成「A01 A01」
+    final title = name.isEmpty || name == productNo ? productNo : '$productNo $name';
+    return '$title ×$quantity${extra.isEmpty ? '' : '（$extra）'}';
   }
 
   /// 給 AI 的描述：除了給人看的文字，還附上原樣的規格參數（規格名稱=值），
@@ -548,6 +550,43 @@ class CabinetWebController extends ChangeNotifier {
           {String roomId = 'A', String closetId = '1'}) =>
       _open(_session.cabinetConfigUri(
           caseNo: caseNo, roomId: roomId, closetId: closetId));
+
+  /// 換看另一面牆（既有案件）。網頁開著、而且支援橋接 switchCase：不重新整理整頁，
+  /// 只重讀那面牆（參數模型、產品目錄沿用），快很多；網頁舊版不支援、或還沒開著就整頁載入。
+  /// 回來後跟 [openCase] 一樣，要等 [waitUntilReady] 才是新那面牆。
+  Future<void> switchCase(String caseNo,
+      {String roomId = 'A', String closetId = '1'}) async {
+    final uri = _session.cabinetConfigUri(
+        caseNo: caseNo, roomId: roomId, closetId: closetId);
+    // 背景頁開著新案件（算已選櫃子）也可以直接換：參數模型、產品目錄已經熱好，進案件也快
+    if (isOpen &&
+        pageReady &&
+        transport != null &&
+        !pickMode &&
+        !editMode &&
+        targetUri != uri) {
+      _abandonSync();
+      _initialCabinets = null;
+      final r = await call('switchCase', [
+        {'caseNo': caseNo, 'roomId': roomId, 'closetId': closetId}
+      ]);
+      if (r['ok'] == true) {
+        mark('換到 $caseNo/$roomId/$closetId（不重新整理整頁）');
+        targetUri = uri;
+        this.caseNo = caseNo;
+        pageReady = false;
+        price = null;
+        cabinetCount = 0;
+        lastSaved = null;
+        error = null;
+        notifyListeners();
+        unawaited(_waitForBridge());
+        return;
+      }
+      mark('網頁不支援 switchCase（${r['message']}），改整頁載入');
+    }
+    await openCase(caseNo, roomId: roomId, closetId: closetId);
+  }
 
   /// 開挑選畫面（產品目錄）讓使用者選櫃子。
   /// 選好回傳清單；按取消或關掉視窗回傳 null。

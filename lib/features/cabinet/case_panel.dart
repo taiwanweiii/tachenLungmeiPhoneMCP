@@ -32,6 +32,10 @@ class CasePanel extends StatelessWidget {
   final VoidCallback? onDiscard;
   final VoidCallback? onRetry;
 
+  /// 展開／收合（收合時只剩一行：案件、狀態、這面牆、件數、金額）；點標題列切換
+  final bool expanded;
+  final VoidCallback? onToggle;
+
   const CasePanel({
     super.key,
     required this.loaded,
@@ -53,7 +57,13 @@ class CasePanel extends StatelessWidget {
     this.onSave,
     this.onDiscard,
     this.onRetry,
+    this.expanded = true,
+    this.onToggle,
   });
+
+  /// 櫃子清單固定的高度（依螢幕扣掉鍵盤後的高度，介於 96～180），多了在框裡捲，不會把聊天畫面擠掉
+  static double listHeight(MediaQueryData mq) =>
+      ((mq.size.height - mq.viewInsets.bottom) * 0.2).clamp(96.0, 180.0);
 
   static String _money(num v) {
     final s = v.round().toString();
@@ -69,7 +79,7 @@ class CasePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final mq = MediaQuery.of(context);
-    final maxH = ((mq.size.height - mq.viewInsets.bottom) * 0.28).clamp(110.0, 260.0);
+    final listH = listHeight(mq);
     final walls = loaded.walls;
     final wall = walls.isEmpty ? null : walls[wallIndex.clamp(0, walls.length - 1)];
     final canEdit = loaded.editable && enabled && !busy && !loading && error == null;
@@ -93,8 +103,11 @@ class CasePanel extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // ── 標題列：案件＋客戶＋狀態，右邊「離開」──
-              Row(children: [
+              // ── 標題列：案件＋客戶＋狀態，右邊「離開」與展開／收合；整條點了切換展開 ──
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: onToggle,
+                child: Row(children: [
                 Icon(Icons.folder_open_outlined, size: 18, color: cs.primary),
                 const SizedBox(width: 8),
                 Flexible(
@@ -135,7 +148,33 @@ class CasePanel extends StatelessWidget {
                   icon: const Icon(Icons.logout, size: 16),
                   label: const Text('離開'),
                 ),
+                if (onToggle != null)
+                  Icon(expanded ? Icons.expand_more : Icons.expand_less,
+                      size: 22, color: cs.outline),
               ]),
+              ),
+              // ── 收合：一行摘要（這面牆・件數・金額・有沒有沒存的修改）──
+              if (!expanded)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(26, 0, 8, 2),
+                  child: Text.rich(
+                    TextSpan(children: [
+                      if (wall != null) TextSpan(text: wall.label),
+                      if (total > 0) TextSpan(text: '・共 $total 件'),
+                      if (price != null && price! > 0)
+                        TextSpan(
+                            text: '・NT\$ ${_money(price!)}',
+                            style: TextStyle(fontWeight: FontWeight.w700, color: cs.primary)),
+                      if (dirty)
+                        TextSpan(text: '・有修改還沒存', style: TextStyle(color: cs.tertiary)),
+                      if (loading) const TextSpan(text: '・讀取中…'),
+                    ]),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, color: cs.outline),
+                  ),
+                ),
+              if (expanded) ...[
               // ── 牆面（好幾面才給切換）──
               if (walls.length > 1)
                 SingleChildScrollView(
@@ -173,8 +212,8 @@ class CasePanel extends StatelessWidget {
                 _note(cs, Icons.lock_outline, '${loaded.stateLabel}狀態只能查看，只有設計狀態可以修改', cs.outline),
               const SizedBox(height: 2),
               // ── 這面牆的櫃子 ──
-              ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: maxH),
+              SizedBox(
+                height: listH,
                 child: wall == null
                     ? _empty(cs, '這個案件還沒有牆面')
                     : list.isEmpty
@@ -236,6 +275,7 @@ class CasePanel extends StatelessWidget {
                     ),
                   ],
                 ),
+              ],
             ],
           ),
         ),

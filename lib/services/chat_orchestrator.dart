@@ -431,6 +431,12 @@ class ChatOrchestrator {
       for (final k in ['width', 'height', 'depth', 'direction', 'marginB']) {
         if (it[k] != null && !specs.containsKey(k)) specs[k] = it[k];
       }
+      // 下單工具的櫃子把其他規格放在 params
+      if (it['params'] is Map) {
+        (it['params'] as Map).forEach((k, v) {
+          if (v != null && !specs.containsKey('$k')) specs['$k'] = v;
+        });
+      }
       final q = it['quantity'] is num ? (it['quantity'] as num).toInt() : 1;
       final name = '${it['name'] ?? ''}'.trim();
       out.add(PickedItem(no, name.isEmpty ? no : name, q < 1 ? 1 : q,
@@ -463,6 +469,10 @@ class ChatOrchestrator {
       if (specs.isNotEmpty) 'specs': specs,
     };
   }
+
+  /// 這一輪 AI 直接呼叫下單時帶的櫃子（還沒確認的那次）；已選是空的時候聊天頁會補進已選
+  final List<PickedItem> _lastOrderCabinets = [];
+  List<PickedItem> get lastOrderCabinets => List.unmodifiable(_lastOrderCabinets);
 
   /// 這一輪 AI 直接加進已選櫃子的產品（pick_product 的 items；一輪可能呼叫好幾次，依序累積）
   final List<PickedItem> _lastPickAdds = [];
@@ -546,6 +556,7 @@ class ChatOrchestrator {
     _lastCaseEdits.clear();
     _lastPickPreselect = null;
     _lastPickAdds.clear();
+    _lastOrderCabinets.clear();
     _lastSearchNos = null;
     final trace = _trace = ReasoningTrace();
     _lastActionLinks = const [];
@@ -722,6 +733,13 @@ class ChatOrchestrator {
             final cust = '${callArgs['customer'] ?? ''}'.trim();
             if (cust.isNotEmpty) _lastCustomer = cust;
             _lastOrderWall = normalizeWall(callArgs['wallName']);
+            // AI 沒先用 pick_product 加進已選、直接帶櫃子呼叫下單：記下來，已選是空的話聊天頁補進已選
+            // （畫面才看得到選了什麼、背景頁才算得出網站預設的規格）
+            if (callArgs['confirmed'] != true && callArgs['cabinets'] is List) {
+              _lastOrderCabinets
+                ..clear()
+                ..addAll(buildPickAdds({'items': callArgs['cabinets']}));
+            }
           }
           if (isOrder && callArgs['confirmed'] == true) {
             // 使用者用說的確認：畫面上已經有待確認的摘要、而且這一輪沒有產生新摘要，

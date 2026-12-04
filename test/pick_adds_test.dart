@@ -25,6 +25,18 @@ void main() {
       expect(adds.single.quantity, 1);
     });
 
+    test('下單工具的櫃子（AI 沒先加進已選）：params 也算規格；沒品名不重複顯示品號', () {
+      final adds = ChatOrchestrator.buildPickAdds({
+        'items': [
+          {'productNo': 'A01', 'width': 600, 'params': {'doorStyle': 'S1'}},
+          {'productNo': 'A02'},
+        ],
+      });
+      expect(adds.first.specs, {'width': 600, 'doorStyle': 'S1'});
+      expect(adds.first.label, 'A01 ×1');
+      expect(adds.last.label, 'A02 ×1');
+    });
+
     test('只有 candidates 或什麼都沒帶：沒有要直接加的', () {
       expect(ChatOrchestrator.buildPickAdds({'candidates': ['A01', 'A02']}), isEmpty);
       expect(ChatOrchestrator.buildPickAdds({}), isEmpty);

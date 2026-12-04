@@ -130,6 +130,52 @@ void main() {
       expect(find.text('×1'), findsOneWidget);
     });
 
+    testWidgets('收合：只剩一行摘要（牆・件數・金額・沒存），點標題列切換', (tester) async {
+      var toggled = 0;
+      await pump(
+          tester,
+          CasePanel(
+            loaded: const LoadedCase(caseNo: '2612006', state: 'design', walls: [wall]),
+            wallIndex: 0,
+            rows: rows,
+            price: 27729,
+            dirty: true,
+            expanded: false,
+            onToggle: () => toggled++,
+            onWall: (_) {},
+            onOpen: () {},
+            onLeave: () {},
+            onRemove: (_) {},
+            onSave: () {},
+          ));
+      expect(find.textContaining('主臥／牆面1・共 1 件・NT\$ 27,729・有修改還沒存'), findsOneWidget);
+      expect(find.text('看畫面'), findsNothing);
+      expect(find.byTooltip('刪除'), findsNothing);
+      await tester.tap(find.textContaining('案件 2612006'));
+      expect(toggled, 1);
+    });
+
+    testWidgets('展開：櫃子清單是固定高度，櫃子多了在框裡捲', (tester) async {
+      final many = [
+        for (var i = 0; i < 20; i++)
+          CaseRow(uuid: 'u$i', productNo: 'A0$i', title: '櫃子 $i'),
+      ];
+      await pump(
+          tester,
+          CasePanel(
+            loaded: const LoadedCase(caseNo: '2612006', state: 'design', walls: [wall]),
+            wallIndex: 0,
+            rows: many,
+            onWall: (_) {},
+            onOpen: () {},
+            onLeave: () {},
+          ));
+      final list = tester.getSize(find.byType(ListView));
+      final mq = MediaQuery.of(tester.element(find.byType(CasePanel)));
+      expect(list.height, CasePanel.listHeight(mq));
+      expect(list.height, lessThanOrEqualTo(180));
+    });
+
     testWidgets('還在讀網頁：先列資料庫的清單、顯示讀取中，不能改', (tester) async {
       await pump(
           tester,

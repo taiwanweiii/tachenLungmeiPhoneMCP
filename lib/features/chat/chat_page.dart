@@ -791,7 +791,10 @@ class _ChatPageState extends State<ChatPage> {
   /// 是 AI 自己加的、它已經知道，所以原本沒有沒送出的變動時，這次加的也當作已送出（下一則不用再附清單）；
   /// 之後背景頁核對出網站預設的規格，會照常再告訴 AI。
   Future<void> _addPickedByAi() async {
-    final adds = _chat.lastPickAdds;
+    // AI 沒先加進已選就直接帶櫃子呼叫下單：已選是空的才補進去（已選有東西時以已選為準，不動）
+    final adds = _chat.lastPickAdds.isNotEmpty
+        ? _chat.lastPickAdds
+        : (_picked.isEmpty && _case == null ? _chat.lastOrderCabinets : const <PickedItem>[]);
     if (adds.isEmpty) return;
     // 正在看的案件有修改沒存：加新櫃子會回到新案件，先問
     if (_case != null && !await _confirmCaseUnsaved('回到新案件加櫃子')) return;
@@ -808,6 +811,7 @@ class _ChatPageState extends State<ChatPage> {
         }
       }
       if (wasSent) _sentPickedSig = pickedSignature(_picked);
+      _specNotePending.addAll(adds);
     });
     _syncPickedToConfig();
   }
@@ -850,6 +854,37 @@ class _ChatPageState extends State<ChatPage> {
           ..addAll(r.items);
       }
     });
+    _announceSpecs();
+  }
+
+  /// AI 加進已選、還沒告訴使用者規格的櫃子（等背景頁算出網站預設值後，由 App 補一則訊息列出來）
+  final List<PickedItem> _specNotePending = [];
+
+  /// 背景頁核對完：把 AI 剛加的櫃子用的規格（網站預設）列給使用者看。AI 自己不知道網站預設值，
+  /// 所以由 App 依網站實際的值補這一則；還沒算完的下次同步再說，被刪掉的就不提
+  void _announceSpecs() {
+    if (_specNotePending.isEmpty || !mounted) return;
+    final lines = <String>[];
+    final done = <PickedItem>[];
+    for (final want in _specNotePending) {
+      final cur = _picked.where((p) => p.sameAs(want)).firstOrNull;
+      if (cur == null) {
+        done.add(want);
+        continue;
+      }
+      if (!cur.verified) continue;
+      done.add(want);
+      final line = '・${cur.label}';
+      if (!lines.contains(line)) lines.add(line);
+    }
+    _specNotePending.removeWhere((p) => done.any((d) => identical(d, p)));
+    if (lines.isEmpty) return;
+    setState(() => _messages.add(ChatMessage(
+          text: '目前的規格（網站預設）：\n${lines.join('\n')}\n'
+              '要改規格直接說，或點下面的櫃子改；確定要建立訂單就說「下單」。',
+          isUser: false,
+        )));
+    _scrollToBottom();
   }
 
   /// 標題列要顯示的報價狀態：busy＝試算中；price＝金額（資料齊全且是目前這份清單才有）
@@ -955,7 +990,8 @@ class _ChatPageState extends State<ChatPage> {
   /// 不等的話伺服器會回「缺少以下規格」，AI 又回頭問你。背景頁不可用或失敗就不等。
   Future<void> _waitForPickedDefaults() async {
     bool pending() => _picked.any((p) => !p.verified);
-    if (!_pickedUnsent || !pending()) return;
+    // AI 自己加進已選的櫃子算「已送出」，但規格還沒核對完一樣要等，不然建單會缺規格
+    if (!pending()) return;
     if (!_quote.isOpen || _quote.error != null || !_quote.syncBusy) return;
     // 沒記下登入帳密＝背景網頁會停在登入畫面，等也算不出來，直接送
     if (GetIt.instance<WebSession>().credentials == null) return;
@@ -1121,8 +1157,14 @@ class _ChatPageState extends State<ChatPage> {
   String? _caseError;
   bool _caseDirty = false; // 背景頁上改了還沒存
   bool _caseBusy = false;
+  bool _caseExpanded = true; // 案件面板展開／收合（收合只剩一行摘要）
   int _caseLoadToken = 0;
   bool _autoSaving = false; // 建單後的自動存檔正在用背景頁，載入案件要等它做完
+
+  /// 這個案件每面牆讀過的櫃子和價格（沒修改的版本）。換回看過的牆時先直接顯示，背景頁在後面重讀；
+  /// 離開案件、換案件就清掉
+  final Map<String, ({List<ConfigCabinet> cabs, num? price})> _caseCache = {};
+  String _wallKey(String caseNo, CaseWall w) => '${caseNo.toUpperCase()}/${w.roomId}/${w.closetId}';
 
   CaseWall? get _caseWallNow {
     final c = _case;
@@ -1176,7 +1218,9 @@ class _ChatPageState extends State<ChatPage> {
       return false;
     }
     if (!mounted) return false;
+    if (!same) _caseCache.clear();
     setState(() {
+      if (!same) _caseExpanded = true; // 新進入的案件先展開讓使用者看到
       _case = same
           ? LoadedCase(
               caseNo: loaded.caseNo,
@@ -1198,12 +1242,16 @@ class _ChatPageState extends State<ChatPage> {
     final w = _caseWallNow;
     if (c == null || w == null) return;
     final token = ++_caseLoadToken;
+    final key = _wallKey(c.caseNo, w);
+    if (force) _caseCache.remove(key);
+    final cached = _caseCache[key];
     setState(() {
       _caseLoading = true;
       _caseError = null;
-      _caseRows = null;
-      _caseCabs = const [];
-      _casePrice = null;
+      // 看過的牆先顯示上次讀到的（不能改，等背景頁讀完）；沒看過的先顯示資料庫的品號清單
+      _caseRows = cached == null ? null : [for (final c in cached.cabs) CaseRow.fromConfig(c)];
+      _caseCabs = cached?.cabs ?? const [];
+      _casePrice = cached?.price;
       _caseDirty = false;
     });
     try {
@@ -1212,8 +1260,13 @@ class _ChatPageState extends State<ChatPage> {
         await Future<void>.delayed(const Duration(milliseconds: 500));
       }
       if (token != _caseLoadToken) return;
-      if (force) _quote.close();
-      await _quote.openCase(c.caseNo, roomId: w.roomId, closetId: w.closetId);
+      if (force) {
+        _quote.close();
+        await _quote.openCase(c.caseNo, roomId: w.roomId, closetId: w.closetId);
+      } else {
+        // 背景頁已經開著別面牆：網頁支援的話不重新整理整頁，只重讀這面牆
+        await _quote.switchCase(c.caseNo, roomId: w.roomId, closetId: w.closetId);
+      }
       if (!await _quote.waitUntilReady()) {
         throw Exception(_quote.error ?? '網頁載入逾時');
       }
@@ -1241,6 +1294,15 @@ class _ChatPageState extends State<ChatPage> {
       _caseRows = [for (final c in cabs) CaseRow.fromConfig(c)];
       _casePrice = p is num ? p : null;
     });
+    _cacheCaseWall();
+  }
+
+  /// 目前這面牆沒有修改時記進快取（換走再換回來可以先直接顯示）
+  void _cacheCaseWall() {
+    final c = _case;
+    final w = _caseWallNow;
+    if (c == null || w == null || _caseDirty || _caseRows == null) return;
+    _caseCache[_wallKey(c.caseNo, w)] = (cabs: _caseCabs, price: _casePrice);
   }
 
   /// 在背景頁上改一次（新增／刪除／改規格），成功就標記「有修改沒存」並重讀狀態
@@ -1432,6 +1494,7 @@ class _ChatPageState extends State<ChatPage> {
       if (!mounted) return false;
       if (r['ok'] == true) {
         setState(() => _caseDirty = false);
+        _cacheCaseWall();
         final p = r['price'];
         _addCaseMessage('✅ 案件 ${c.caseNo}（${w.label}）已更新'
             '${p is num ? '，NT\$ ${_PickedPanel._money(p)}' : ''}');
@@ -1520,6 +1583,7 @@ class _ChatPageState extends State<ChatPage> {
     if (ask && !await _confirmCaseUnsaved('離開這個案件')) return false;
     _caseLoadToken++;
     if (!mounted) return false;
+    _caseCache.clear();
     setState(() {
       _case = null;
       _caseRows = null;
@@ -1552,6 +1616,8 @@ class _ChatPageState extends State<ChatPage> {
       error: _caseError,
       dirty: _caseDirty,
       busy: _caseBusy,
+      expanded: _caseExpanded,
+      onToggle: () => setState(() => _caseExpanded = !_caseExpanded),
       onWall: (i) async {
         if (i == _caseWall) return;
         if (!await _confirmCaseUnsaved('換到別面牆')) return;
@@ -1899,6 +1965,7 @@ class _ChatPageState extends State<ChatPage> {
                   _draftBeforeEdit = '';
                   // 已選的櫃子也一起清掉（正在看的案件在上面已經離開）
                   _picked.clear();
+                  _specNotePending.clear();
                   _sentPickedSig = '';
                 });
                 _syncPickedToConfig();
