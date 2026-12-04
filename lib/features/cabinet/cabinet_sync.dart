@@ -257,7 +257,7 @@ String actualText(ConfigCabinet c, Map<String, dynamic> actual) {
     final k = e.key;
     final v = e.value;
     final label = _labelOf(c, k);
-    final opt = c.optionLabels[k]?['$v'];
+    final opt = _cleanOption(c.optionLabels[k]?['$v']);
     if (opt != null) {
       parts.add('$label $opt');
     } else if (c.types[k] == 'BOOL') {
@@ -269,6 +269,49 @@ String actualText(ConfigCabinet c, Map<String, dynamic> actual) {
     }
   }
   return parts.join('・');
+}
+
+/// 網站的選項名稱有時尾巴帶「<」「>」這類圖示用的符號（例如「左開門 <」），給人看時拿掉
+String? _cleanOption(String? s) {
+  if (s == null) return null;
+  final t = s.replaceAll(RegExp(r'[\s<>＜＞]+$'), '').replaceAll(RegExp(r'^[\s<>＜＞]+'), '');
+  return t.isEmpty ? s : t;
+}
+
+/// 已選清單裡沒有品名（AI 只給品號，品名跟品號一樣）的，用配置頁同品號櫃子的名稱補上。
+/// 沒有要補的回傳原本那份（identical），呼叫端可以藉此判斷要不要更新
+List<PickedItem> fillNamesFromConfig(List<PickedItem> picked, List<ConfigCabinet> cabinets) {
+  String? titleOf(String no) {
+    for (final c in cabinets) {
+      if (c.productNo.toUpperCase() == no.toUpperCase() &&
+          c.title.trim().isNotEmpty &&
+          c.title.trim().toUpperCase() != no.toUpperCase()) {
+        return c.title.trim();
+      }
+    }
+    return null;
+  }
+
+  var changed = false;
+  final out = [
+    for (final p in picked)
+      if (p.name.isEmpty || p.name == p.productNo)
+        (() {
+          final t = titleOf(p.productNo);
+          if (t == null) return p;
+          changed = true;
+          return PickedItem(p.productNo, t, p.quantity,
+              specs: p.specs,
+              defaults: p.defaults,
+              specText: p.specText,
+              missing: p.missing,
+              actual: p.actual,
+              wall: p.wall);
+        })()
+      else
+        p,
+  ];
+  return changed ? out : picked;
 }
 
 class ResolveResult {

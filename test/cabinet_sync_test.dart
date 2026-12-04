@@ -95,7 +95,7 @@ void main() {
       expect(a.keys.toSet(), {'width', 'direction', 'marginB'});
       final text = actualText(c, a);
       expect(text, contains('寬度 45公分')); // 標籤是 width → 備援成「寬度」，值用選項名稱
-      expect(text, contains('開門方向 左開門 <'));
+      expect(text, contains('開門方向 左開門・'));
       expect(text, contains('上固隔 後縮0cm'));
     });
 

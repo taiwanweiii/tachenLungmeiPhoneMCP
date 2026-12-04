@@ -855,6 +855,13 @@ class _ChatPageState extends State<ChatPage> {
           ..clear()
           ..addAll(r.items);
       }
+      // AI 只給品號（沒給品名）加進來的：用網站的品名補上
+      final named = fillNamesFromConfig(_picked, cabinets);
+      if (!identical(named, _picked)) {
+        _picked
+          ..clear()
+          ..addAll(named);
+      }
     });
     _announceSpecs();
   }
@@ -3901,7 +3908,10 @@ class _PickedTile extends StatelessWidget {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               Flexible(
-                child: Text('${item.productNo} ${item.name}',
+                child: Text(
+                    item.name.isEmpty || item.name == item.productNo
+                        ? item.productNo
+                        : '${item.productNo} ${item.name}',
                     style: const TextStyle(
                         fontWeight: FontWeight.w600, fontSize: 14)),
               ),
