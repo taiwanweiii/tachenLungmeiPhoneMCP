@@ -26,6 +26,15 @@ void main() {
         CaseCabinet(productNo: 'F07', name: '轉角桌', quantity: 2),
       ]);
       expect(c.walls.last.cabinets, isEmpty);
+      expect(c.cabinetsTotal, isNull); // 舊版伺服器沒給金額
+    });
+
+    test('有金額：櫃子合計、加購、整張單', () {
+      final c = LoadedCase.parse('[case-walls] {"caseNo":"2612002","state":"design",'
+          '"cabinetsTotal":101009,"addOnTotal":31800.00,"walls":[]}')!;
+      expect(c.cabinetsTotal, 101009);
+      expect(c.addOnTotal, 31800);
+      expect(c.orderTotal, 132809);
     });
 
     test('查到好幾張（沒有標記）、或格式壞掉：不進入案件', () {

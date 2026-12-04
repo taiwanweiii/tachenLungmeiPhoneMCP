@@ -80,8 +80,21 @@ class LoadedCase {
   /// 管制點（design／review／product／completed／closed…）；空字串＝不知道（舊版伺服器）
   final String state;
 
-  const LoadedCase(
-      {required this.caseNo, this.customer = '', this.walls = const [], this.state = ''});
+  /// 資料庫存的整張單櫃子合計（含稅，跟網站顯示一樣）與加購合計；舊版伺服器沒有就是 null。
+  /// ERP 查單的「總金額」＝兩個加起來
+  final num? cabinetsTotal;
+  final num? addOnTotal;
+  num? get orderTotal =>
+      cabinetsTotal == null && addOnTotal == null ? null : (cabinetsTotal ?? 0) + (addOnTotal ?? 0);
+
+  const LoadedCase({
+    required this.caseNo,
+    this.customer = '',
+    this.walls = const [],
+    this.state = '',
+    this.cabinetsTotal,
+    this.addOnTotal,
+  });
 
   /// 只有「設計」狀態的單可以改；其他狀態只能查看（狀態本身也不能改）
   bool get editable => state.toLowerCase() == 'design';
@@ -105,6 +118,8 @@ class LoadedCase {
         caseNo: caseNo,
         customer: '${data['customer'] ?? ''}'.trim(),
         state: '${data['state'] ?? ''}'.trim(),
+        cabinetsTotal: data['cabinetsTotal'] is num ? data['cabinetsTotal'] as num : null,
+        addOnTotal: data['addOnTotal'] is num ? data['addOnTotal'] as num : null,
         walls: [
           for (final w in raw)
             if (w is Map &&

@@ -1083,7 +1083,9 @@ class _ChatPageState extends State<ChatPage> {
                 caseNo: oc.caseNo,
                 customer: customer,
                 walls: oc.walls,
-                state: _chat.lastOpenCaseState),
+                state: _chat.lastOpenCaseState,
+                cabinetsTotal: _chat.lastOpenLoaded?.cabinetsTotal,
+                addOnTotal: _chat.lastOpenLoaded?.addOnTotal),
             wall: pick);
         if (!entered || !mounted) return; // 有修改沒存、使用者取消
       } else if (_case != null && _case!.caseNo.toUpperCase() == oc.caseNo.toUpperCase()) {
@@ -1099,17 +1101,32 @@ class _ChatPageState extends State<ChatPage> {
         await _showCaseOnScreen();
         return;
       }
+      _collapseForView();
       await web.openCase(oc.caseNo, roomId: pick.roomId, closetId: pick.closetId);
       return;
     }
+    _collapseForView();
     final roomId = oc.roomId ?? (same ? last.roomId : 'A');
     final closetId = oc.closetId ??
         (same && (oc.roomId == null || oc.roomId == last.roomId) ? last.closetId : '1');
     await web.openCase(oc.caseNo, roomId: roomId, closetId: closetId);
   }
 
+  /// 看畫面前：收起鍵盤，可以收合的（已選櫃子、案件面板）都收起來，讓畫面大一點
+  void _collapseForView() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+    if (_pickedExpanded || _caseExpanded) {
+      setState(() {
+        _pickedExpanded = false;
+        _caseExpanded = false;
+      });
+    }
+  }
+
   /// 打開系統櫃配置畫面：已選的櫃子一起帶進去，對話裡的客戶名稱預填到「建立詢單」
   void _openCabinetConfig() {
+    _collapseForView();
     final web = GetIt.instance<CabinetWebController>();
     final customer = _chat.lastCustomer;
     web.prefillOrderInfo = customer == null ? null : {'Customer': customer};
@@ -1238,6 +1255,8 @@ class _ChatPageState extends State<ChatPage> {
               customer: loaded.customer.isNotEmpty ? loaded.customer : cur.customer,
               state: loaded.state.isNotEmpty ? loaded.state : cur.state,
               walls: loaded.walls,
+              cabinetsTotal: loaded.cabinetsTotal ?? cur.cabinetsTotal,
+              addOnTotal: loaded.addOnTotal ?? cur.addOnTotal,
             )
           : loaded;
       _caseWall = idx;
@@ -1658,8 +1677,21 @@ class _ChatPageState extends State<ChatPage> {
     SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
     final savedBefore = _quote.lastSaved;
     final before = configSignature(_caseCabs);
+    // 看畫面時把可以收的都收起來（案件面板、已選櫃子），畫面收回後恢復
+    final wasCase = _caseExpanded;
+    final wasPicked = _pickedExpanded;
+    setState(() {
+      _caseExpanded = false;
+      _pickedExpanded = false;
+    });
     await _quote.showUntilClosed(
         '案件 ${c.caseNo}・${w.label}${_caseDirty ? '（還沒存的修改）' : ''}');
+    if (mounted) {
+      setState(() {
+        _caseExpanded = wasCase;
+        _pickedExpanded = wasPicked;
+      });
+    }
     if (!mounted || _case == null || _caseLoading || !_quote.pageReady) return;
     try {
       final s = await _quote.getState();

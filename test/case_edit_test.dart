@@ -148,11 +148,36 @@ void main() {
             onRemove: (_) {},
             onSave: () {},
           ));
-      expect(find.textContaining('主臥／牆面1・共 1 件・NT\$ 27,729・有修改還沒存'), findsOneWidget);
+      expect(find.textContaining('主臥／牆面1・共 1 件・櫃子 NT\$ 27,729・有修改還沒存'), findsOneWidget);
       expect(find.text('看畫面'), findsNothing);
       expect(find.byTooltip('刪除'), findsNothing);
       await tester.tap(find.textContaining('案件 2612006'));
       expect(toggled, 1);
+    });
+
+    testWidgets('金額：櫃子／加購／整張單分開顯示；有修改時整張單等存檔後更新', (tester) async {
+      Widget panel({bool dirty = false, bool expanded = true}) => CasePanel(
+            loaded: const LoadedCase(
+                caseNo: '2612002', state: 'design', walls: [wall], cabinetsTotal: 101009, addOnTotal: 31800),
+            wallIndex: 0,
+            rows: rows,
+            price: 101009,
+            dirty: dirty,
+            expanded: expanded,
+            onToggle: () {},
+            onWall: (_) {},
+            onOpen: () {},
+            onLeave: () {},
+          );
+      await pump(tester, panel());
+      expect(find.textContaining('櫃子'), findsWidgets);
+      expect(find.text('加購 NT\$ 31,800・整張單 NT\$ 132,809'), findsOneWidget);
+
+      await pump(tester, panel(dirty: true));
+      expect(find.text('加購 NT\$ 31,800・整張單存檔後更新'), findsOneWidget);
+
+      await pump(tester, panel(expanded: false));
+      expect(find.textContaining('櫃子 NT\$ 101,009・整張單 NT\$ 132,809'), findsOneWidget);
     });
 
     testWidgets('展開：櫃子清單是固定高度，櫃子多了在框裡捲', (tester) async {

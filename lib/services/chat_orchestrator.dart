@@ -382,6 +382,10 @@ class ChatOrchestrator {
   String _lastOpenCaseState = '';
   String get lastOpenCaseState => _lastOpenCaseState;
 
+  /// open_config_view 帶 caseNo 時伺服器回的整份案件資料（狀態、金額、牆面）；舊版伺服器是 null
+  LoadedCase? _lastOpenLoaded;
+  LoadedCase? get lastOpenLoaded => _lastOpenLoaded;
+
   /// 這一輪 AI 要對載入中案件做的櫃子修改（edit_case_cabinets，依呼叫順序；伺服器擋下的不算）。
   /// 每項：{caseNo, action, productNo?, index?, quantity?, specs?}，由聊天頁在背景頁實際執行
   final List<Map<String, dynamic>> _lastCaseEdits = [];
@@ -552,6 +556,7 @@ class ChatOrchestrator {
     _lastMoves.clear();
     _lastOpenCase = null;
     _lastOpenCaseState = '';
+    _lastOpenLoaded = null;
     _lastLoadedCase = null;
     _lastCaseEdits.clear();
     _lastPickPreselect = null;
@@ -805,6 +810,7 @@ class ChatOrchestrator {
                   walls: opened?.walls ?? const <CaseWall>[],
                 );
                 _lastOpenCaseState = opened?.state ?? '';
+                _lastOpenLoaded = opened;
               }
               final mw = normalizeWall(callArgs['wall']);
               final no = '${callArgs['productNo'] ?? ''}'.trim();

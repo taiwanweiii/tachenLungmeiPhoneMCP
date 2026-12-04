@@ -91,6 +91,11 @@ class CasePanel extends StatelessWidget {
             CaseRow(productNo: c.productNo, title: c.name, quantity: c.quantity),
         ];
     final total = list.fold<int>(0, (s, r) => s + r.quantity);
+    // 金額：這面牆（網站算的）＋整張單（資料庫存的櫃子合計＋加購）。只有一面牆就叫「櫃子」
+    final priceLabel = walls.length > 1 ? '這面牆' : '櫃子';
+    final addOn = loaded.addOnTotal ?? 0;
+    final orderTotal = loaded.orderTotal;
+    final showOrderLine = orderTotal != null && (addOn > 0 || walls.length > 1);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
@@ -163,8 +168,10 @@ class CasePanel extends StatelessWidget {
                       if (total > 0) TextSpan(text: '・共 $total 件'),
                       if (price != null && price! > 0)
                         TextSpan(
-                            text: '・NT\$ ${_money(price!)}',
+                            text: '・$priceLabel NT\$ ${_money(price!)}',
                             style: TextStyle(fontWeight: FontWeight.w700, color: cs.primary)),
+                      if (showOrderLine && !dirty)
+                        TextSpan(text: '・整張單 NT\$ ${_money(orderTotal)}'),
                       if (dirty)
                         TextSpan(text: '・有修改還沒存', style: TextStyle(color: cs.tertiary)),
                       if (loading) const TextSpan(text: '・讀取中…'),
@@ -224,6 +231,18 @@ class CasePanel extends StatelessWidget {
                             children: [for (final r in list) _row(cs, r, canEdit)],
                           ),
               ),
+              // ── 加購與整張單（ERP 查單的總金額＝櫃子合計＋加購）──
+              if (wall != null && showOrderLine)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 2, 8, 0),
+                  child: Text(
+                    [
+                      if (addOn > 0) '加購 NT\$ ${_money(addOn)}',
+                      dirty ? '整張單存檔後更新' : '整張單 NT\$ ${_money(orderTotal)}',
+                    ].join('・'),
+                    style: TextStyle(fontSize: 12.5, color: cs.outline),
+                  ),
+                ),
               // ── 底部：件數、價格、動作 ──
               if (wall != null)
                 Wrap(
@@ -237,11 +256,15 @@ class CasePanel extends StatelessWidget {
                         TextSpan(
                             text: total > 0 ? '共 $total 件' : '',
                             style: TextStyle(fontSize: 12.5, color: cs.outline)),
-                        if (price != null && price! > 0)
+                        if (price != null && price! > 0) ...[
                           TextSpan(
-                              text: '　NT\$ ${_money(price!)}',
+                              text: '　$priceLabel ',
+                              style: TextStyle(fontSize: 12.5, color: cs.outline)),
+                          TextSpan(
+                              text: 'NT\$ ${_money(price!)}',
                               style: TextStyle(
                                   fontSize: 14, fontWeight: FontWeight.w700, color: cs.primary)),
+                        ],
                       ])),
                     ),
                     if (loaded.editable && onAdd != null)
