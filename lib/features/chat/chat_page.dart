@@ -584,11 +584,30 @@ class _ChatPageState extends State<ChatPage> {
   /// 失敗就照實說，並留下連結按鈕讓使用者手動開。
   /// 背景配置頁算好的就是這張訂單嗎（品號、數量、規格都一樣，而且已經算完）
   bool _bgHasOrder(Map<String, dynamic>? args) {
+    final why = _bgNotDirectReason(args);
+    // 除錯紀錄：建單後用哪種方式存（直接存，或為什麼不能直接存、要重新載入）
+    DebugLog.appAction(why == null ? '建單後：背景頁已算好這張訂單，直接存' : '建單後不能直接存（$why），改重新載入背景頁',
+        payload: {
+          'reason': why,
+          'quoteOpen': _quote.isOpen,
+          'quoteError': _quote.error,
+          'quoteBusy': _quote.syncBusy,
+          'picked': [for (final p in _picked) '${p.forAi}${p.verified ? '' : '（未核對）'}'],
+          'orderCabinets': args?['cabinets'],
+        });
+    return why == null;
+  }
+
+  /// 不能直接存的原因；可以的話回傳 null
+  String? _bgNotDirectReason(Map<String, dynamic>? args) {
     final cabs = args?['cabinets'];
-    if (cabs is! List) return false;
-    if (!_quote.isOpen || _quote.error != null || _quote.syncBusy) return false;
-    if (_quoteSig != pickedSignature(_picked)) return false;
-    return orderMatchesPicked(cabs, _picked);
+    if (cabs is! List) return '訂單沒有櫃子清單';
+    if (!_quote.isOpen) return '背景頁沒開著';
+    if (_quote.error != null) return '背景頁出錯：${_quote.error}';
+    if (_quote.syncBusy) return '背景頁還在算';
+    if (_quoteSig != pickedSignature(_picked)) return '背景頁算的不是目前的已選清單';
+    if (!orderMatchesPicked(cabs, _picked)) return '訂單的櫃子或規格跟已選清單不一樣';
+    return null;
   }
 
   /// 最近一次建單存檔的案件與牆面
@@ -652,7 +671,17 @@ class _ChatPageState extends State<ChatPage> {
     }
     if (lines.isNotEmpty) {
       DebugLog.appAction('建單後自動存檔：${lines.join(' ／ ')}',
-          payload: {'lines': lines, 'failed': [for (final f in failed) f.url]}, isError: failed.isNotEmpty);
+          payload: {
+            'lines': lines,
+            'failed': [for (final f in failed) f.url],
+            'direct': tryDirect,
+            // 背景頁載入的時間軸（逾時時看卡在哪一步）
+            'bgTrace': bg.trace,
+            'bgError': bg.error,
+            'bgReady': bg.pageReady,
+            'bgUrl': bg.targetUri?.toString(),
+          },
+          isError: failed.isNotEmpty);
     }
     if (!mounted || lines.isEmpty) return;
     setState(() => _messages.add(ChatMessage(

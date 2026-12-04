@@ -70,7 +70,7 @@ void main() {
           isFalse);
     });
 
-    test('分在不同牆面（quick_order 一次只建一面牆）', () {
+    test('分在房間不同牆（A01 放右邊）也可以直接存：整個場景含位置一起存進這個櫃組', () {
       expect(
           orderMatchesPicked([
             {'productNo': 'A01'},
@@ -79,7 +79,7 @@ void main() {
             item('A01', 1, {'width': 600}),
             item('F07', 1, {'width': 1200}, wall: 'left'),
           ]),
-          isFalse);
+          isTrue);
     });
 
     test('沒有櫃子', () {

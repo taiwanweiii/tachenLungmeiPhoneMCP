@@ -615,13 +615,13 @@ List<PickedItem> applyCatalogResult({
 }
 
 /// 這張訂單（quick_order 的 cabinets）跟背景配置頁算好的已選清單是不是同一份：
-/// 品號、數量一樣，訂單上寫的每個規格都跟網站核對過的值一樣，而且全部放同一面牆
-/// （quick_order 一次只建一面牆）。一樣的話，確認建立後背景頁可以直接把算好的櫃子
+/// 品號、數量一樣，訂單上寫的每個規格都跟網站核對過的值一樣。一樣的話，確認建立後背景頁可以直接把算好的櫃子
 /// 存進新案件，不用重新載入、重算。有任何一點對不上就回 false（改走重新載入的舊方式）。
+/// 櫃子分在房間不同牆（例如 A01 放右邊）也可以：背景頁存的是整個場景（含每顆櫃子在房間裡的位置），
+/// 一起存進這一個櫃組，擺好的位置也保留。
 bool orderMatchesPicked(List<dynamic> orderCabinets, List<PickedItem> picked) {
   if (orderCabinets.isEmpty || picked.isEmpty) return false;
   if (picked.any((p) => !p.verified)) return false;
-  if (picked.map((p) => p.wall ?? 'back').toSet().length > 1) return false;
 
   String norm(Object? v) {
     if (v is num) return v == v.roundToDouble() ? v.toInt().toString() : v.toString();
