@@ -1105,6 +1105,13 @@ class _ChatPageState extends State<ChatPage> {
       setState(() => _picked
         ..clear()
         ..addAll(next));
+      DebugLog.appAction(
+          'AI 換牆／排順序：${moves.map((m) => [m['productNo'] ?? '全部', if (m['wall'] != null) m['wall'], if (m['position'] != null) '第${m['position']}個'].join(' ')).join('、')}',
+          payload: {
+            'moves': moves,
+            'picked': [for (final p in next) '${p.productNo}×${p.quantity}@${p.wall ?? 'back'}'],
+            'viewOpen': GetIt.instance<CabinetWebController>().isOpen,
+          });
     }
     FocusManager.instance.primaryFocus?.unfocus();
     SystemChannels.textInput.invokeMethod<void>('TextInput.hide');

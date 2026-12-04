@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show Rect;
 import 'package:flutter/foundation.dart';
 import '../../services/web_session.dart';
+import '../../services/debug_log.dart';
 import 'cabinet_sync.dart';
 import 'cabinet_transport.dart';
 import 'wall.dart';
@@ -373,6 +374,22 @@ class CabinetWebController extends ChangeNotifier {
           for (final a in (r['added'] is List ? r['added'] as List : const []))
             if (a is Map) '${a['productNo']}→${a['wallPlaced']}'
         ].join('；')}');
+        // 除錯紀錄：配置畫面實際排到哪面牆（失敗的原因，例如「這面牆沒有足夠的空位」）
+        if (!background) {
+          final added = r['added'] is List ? r['added'] as List : const [];
+          final placeFailed = added.any((a) => a is Map && a['wallPlaced'] is Map && (a['wallPlaced'] as Map)['ok'] == false);
+          DebugLog.appAction(
+              '配置畫面排牆：${[for (final p in next) '${p.productNo}=${p.wall ?? 'back'}'].join('、')}'
+              '${r['ok'] != true ? '（失敗：${r['message']}）' : placeFailed ? '（有櫃子沒排進指定的牆）' : ''}',
+              payload: {
+                'sent': [for (final p in next) {'productNo': p.productNo, 'quantity': p.quantity, 'wall': p.wall}],
+                'relayout': relayout,
+                'ok': r['ok'],
+                'message': r['message'],
+                'added': added,
+              },
+              isError: r['ok'] != true || placeFailed);
+        }
         if (r['ok'] != true) {
           final missing = (r['missing'] as List?)?.join('、') ?? '';
           error = missing.isNotEmpty
