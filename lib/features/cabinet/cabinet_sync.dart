@@ -61,7 +61,9 @@ class ConfigCabinet {
     if (rows is List) {
       for (final r in rows) {
         if (r is! Map || r['editable'] == false) continue;
-        final key = '${r['propsName'] ?? r['key'] ?? ''}';
+        // 網頁的 key：同名的規格（例如 A07 上區／下區都叫 aftquantity）會加上標籤「名稱:標籤」區分；
+        // 只用 propsName 的話兩個會互相蓋掉，值也會被當成兩個都要改（上區最少 3 片卻被設成 1）
+        final key = '${r['key'] ?? r['propsName'] ?? ''}';
         if (key.isEmpty || r['value'] == null) continue;
         props[key] = r['value'];
         labels[key] = '${r['label'] ?? key}';
@@ -263,7 +265,11 @@ String actualText(ConfigCabinet c, Map<String, dynamic> actual) {
     } else if (c.types[k] == 'BOOL') {
       parts.add('$label ${v == true ? '是' : '否'}');
     } else if (c.types[k] == 'NUMBER' && v is num) {
-      parts.add('$label ${_num(v)}mm');
+      // 只有尺寸加 mm；層板數量這類是個數，不加單位
+      final base = k.split(':').first;
+      parts.add(const {'width', 'height', 'depth'}.contains(base)
+          ? '$label ${_num(v)}mm'
+          : '$label ${_num(v)}');
     } else {
       parts.add('$label $v');
     }
