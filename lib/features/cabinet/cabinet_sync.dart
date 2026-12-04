@@ -745,8 +745,22 @@ bool orderMatchesPicked(List<dynamic> orderCabinets, List<PickedItem> picked) {
           ? Map<String, dynamic>.from(edit['specs'] as Map)
           : <String, dynamic>{};
       if (specs.isEmpty) return fail('沒說要改哪個規格');
+      // 指定第幾個時，那一個在這一項裡是第幾個（0 起算）：拆開時保持原本的順序，
+      // 這樣「第一個改 100、第二個改 80」的第二個還是原本的第二個（不會變成剛拆出來的那個）
+      var offset = 0;
+      if (index != null) {
+        var before = 0;
+        for (final i in idxs) {
+          if (i == at) break;
+          before += picked[i].quantity;
+        }
+        offset = index - before - 1;
+      }
       // 改幾個：指定第幾個＝那一個（或從那個起 quantity 個）；沒指定＝帶 quantity 就那幾個，否則整項
-      final n = (index != null ? (qty ?? 1) : (qty ?? target.quantity)).clamp(1, target.quantity);
+      final n = (index != null ? (qty ?? 1) : (qty ?? target.quantity))
+          .clamp(1, target.quantity - offset);
+      // 沒指定第幾個（「其中一個改 60」）：改的那幾個排在後面
+      if (index == null) offset = target.quantity - n;
       // 改過的規格要重新跟網站核對（背景頁會算出新的實際值和價格）
       final changed = PickedItem(target.productNo, target.name, n,
           specs: {...target.specs, ...specs},
@@ -759,9 +773,13 @@ bool orderMatchesPicked(List<dynamic> orderCabinets, List<PickedItem> picked) {
         out.removeAt(at);
         return ok(out, [place(changed, at)]);
       }
-      // 只改其中幾個：原本那項少 n 個，改過的拆成另一項接在後面
-      out[at] = target.withQuantity(target.quantity - n);
-      return ok(out, [place(changed, at + 1)]);
+      // 只改其中幾個：拆成「前面沒改的」「改的」「後面沒改的」，照原本的順序排
+      final after = target.quantity - offset - n;
+      out.removeAt(at);
+      var pos = at;
+      if (offset > 0) out.insert(pos++, target.withQuantity(offset));
+      if (after > 0) out.insert(pos, target.withQuantity(after));
+      return ok(out, [place(changed, pos)]);
   }
   return fail('不認得的動作：${edit['action']}');
 }

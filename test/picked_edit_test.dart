@@ -55,6 +55,26 @@ void main() {
       expect(r.respec.single.specs['width'], 600);
     });
 
+    test('實際情況（log 148）：A02 ×2 寬 80，說「第一個 100、第二個 80」→ [100, 80]，不是兩個 80', () {
+      const a02x2 = PickedItem('A02', '雙門衣櫃/3抽屜', 2, actual: {'width': 800});
+      var items = <PickedItem>[a02x2, a02];
+      var r = applyPickedEdit(items, {'action': 'update', 'productNo': 'A02', 'index': 1, 'specs': {'width': 1000}});
+      items = r.items;
+      expect(items.first.specs['width'], 1000); // 第一個改的排在第一個
+      r = applyPickedEdit(items, {'action': 'update', 'productNo': 'A02', 'index': 2, 'specs': {'width': 800}});
+      final widths = r.items
+          .where((p) => p.productNo == 'A02')
+          .expand((p) => List.filled(p.quantity, p.specs['width'] ?? p.actual['width']))
+          .toList();
+      expect(widths.take(2), [1000, 800]);
+    });
+
+    test('指定中間那一個：拆成前、改的、後，順序不變', () {
+      const a07 = PickedItem('A07', '單門收納櫃/2抽屜', 3, specs: {'width': 450});
+      final r = applyPickedEdit([a07], {'action': 'update', 'productNo': 'A07', 'index': 2, 'specs': {'width': 600}});
+      expect(r.items.map((p) => '${p.specs['width']}×${p.quantity}'), ['450×1', '600×1', '450×1']);
+    });
+
     test('只改其中幾個（沒指定第幾個）：帶 quantity 拆出來', () {
       const a07 = PickedItem('A07', '單門收納櫃/2抽屜', 3, specs: {'width': 450});
       final r = applyPickedEdit([a07], {'action': 'update', 'productNo': 'A07', 'quantity': 1, 'specs': {'width': 600}});
