@@ -522,10 +522,14 @@ class SimpleDock extends StatefulWidget {
     required this.onCatalog,
     required this.onKeyboard,
     this.sideEnabled = true,
+    this.countdown,
   });
 
   final SimpleStyleSpec spec;
   final MicPhase phase;
+
+  /// 等你開口時剩幾秒就暫停；聆聽中顯示在麥克風下面（開口後是 null，不顯示）
+  final ValueListenable<int?>? countdown;
   final ValueListenable<double> level;
   final bool continuous;
   final VoidCallback? onMicTap;
@@ -533,9 +537,10 @@ class SimpleDock extends StatefulWidget {
   final VoidCallback onCatalog, onKeyboard;
   final bool sideEnabled;
 
-  static String labelOf(MicPhase p) => switch (p) {
+  static String labelOf(MicPhase p, {int? seconds}) => switch (p) {
         MicPhase.idle => '點一下說話・長按設定',
-        MicPhase.listening => '聆聽中・點一下送出',
+        MicPhase.listening =>
+          seconds != null ? '聆聽中・還有 $seconds 秒・點一下送出' : '聆聽中・點一下送出',
         MicPhase.thinking => 'AI 思考中…',
         MicPhase.speaking => 'AI 回答中・點一下打斷',
       };
@@ -576,12 +581,22 @@ class _SimpleDockState extends State<SimpleDock> with SingleTickerProviderStateM
       onTap: widget.onMicTap,
       onLongPress: widget.onMicLongPress,
     );
-    final label = Text(
-      SimpleDock.labelOf(widget.phase),
-      style: TextStyle(fontSize: 12.5, color: s.muted),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-    );
+    Text labelText(int? seconds) => Text(
+          SimpleDock.labelOf(widget.phase, seconds: seconds),
+          style: TextStyle(
+              fontSize: 12.5,
+              color: s.muted,
+              fontFeatures: const [FontFeature.tabularFigures()]),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        );
+    final cd = widget.countdown;
+    final Widget label = cd == null
+        ? labelText(null)
+        : ValueListenableBuilder<int?>(
+            valueListenable: cd,
+            builder: (context, n, _) => labelText(n),
+          );
 
     if (s.id == SimpleStyle.wave) return _waveDock(mic, label);
 

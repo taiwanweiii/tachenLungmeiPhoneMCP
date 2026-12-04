@@ -2365,6 +2365,7 @@ class _ChatPageState extends State<ChatPage> {
               isSpeaking: _isSpeaking,
               heardText: _heardText,
               micLevel: _micLevel,
+              listenCountdown: _voice.listenCountdown,
               replyText: _replyText.substring(
                   0, _replyShown.floor().clamp(0, _replyText.length)),
               skillIcon: skill.icon,
@@ -4429,6 +4430,8 @@ class _SimpleVoiceView extends StatefulWidget {
   final String heardText; // 聽到的話（說話時即時更新）
   final String replyText; // AI 回答字幕（目前唸到的部分）
   final ValueListenable<double> micLevel; // 說話音量 0 ~ 1
+  /// 等你開口時剩幾秒就暫停（顯示在麥克風旁邊）；沒在等是 null
+  final ValueListenable<int?>? listenCountdown;
   final List<ChatMessage> messages;
   final String skillIcon, skillName, endpointName;
   final VoidCallback onMicTap, onBackToChat, onPickSkill, onOpenSettings;
@@ -4471,6 +4474,7 @@ class _SimpleVoiceView extends StatefulWidget {
     required this.heardText,
     required this.replyText,
     required this.micLevel,
+    this.listenCountdown,
     required this.messages,
     required this.skillIcon,
     required this.skillName,
@@ -4687,6 +4691,7 @@ class _SimpleVoiceViewState extends State<_SimpleVoiceView>
                   onCatalog: widget.onPick,
                   onKeyboard: widget.onBackToChat,
                   sideEnabled: !widget.isLoading && !widget.isRecording,
+                  countdown: widget.listenCountdown,
                 ),
               ]);
             }),
@@ -4976,6 +4981,16 @@ class _SimpleVoiceViewState extends State<_SimpleVoiceView>
 
   Widget _userTile(BuildContext context, _SimpleState state,
       {required bool compact}) {
+    final cd = widget.listenCountdown;
+    if (cd == null) return _userTileWith(context, state, compact: compact, seconds: null);
+    return ValueListenableBuilder<int?>(
+      valueListenable: cd,
+      builder: (context, n, _) => _userTileWith(context, state, compact: compact, seconds: n),
+    );
+  }
+
+  Widget _userTileWith(BuildContext context, _SimpleState state,
+      {required bool compact, int? seconds}) {
     final cs = Theme.of(context).colorScheme;
     final listening = state == _SimpleState.listening;
     final heard = widget.heardText.trim();
@@ -4993,7 +5008,7 @@ class _SimpleVoiceViewState extends State<_SimpleVoiceView>
       dimmed: state == _SimpleState.thinking || state == _SimpleState.speaking,
       activeColor: cs.error,
       label: widget.continuous ? '你・連續對話' : '你',
-      chip: listening ? '聆聽中' : '點我說話',
+      chip: listening ? (seconds != null ? '聆聽中・$seconds 秒' : '聆聽中') : '點我說話',
       chipBg: listening ? cs.errorContainer : cs.surfaceContainerHighest,
       chipFg: listening ? cs.onErrorContainer : cs.onSurfaceVariant,
       semantics: '你，點這裡開始或結束說話，長按打開連續對話設定',

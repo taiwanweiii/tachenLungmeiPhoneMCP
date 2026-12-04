@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
+
 import '../services/chat_orchestrator.dart';
 import 'voice_input.dart';
 import 'voice_settings.dart';
@@ -43,6 +45,10 @@ class VoiceOrchestrator {
   bool _inLoop = false;
   bool _loopStopped = true;
   String _lastPartial = '';
+
+  /// 等使用者開口時的倒數（剩幾秒就暫停）；沒在等、或使用者已經開口是 null。畫面顯示在麥克風旁邊
+  final ValueNotifier<int?> listenCountdown = ValueNotifier<int?>(null);
+  Timer? _countdownTimer;
   // AI 講話中邊聽邊找插話關鍵字
   bool _bargeWatching = false;
   bool _bargeHit = false;
@@ -51,6 +57,8 @@ class VoiceOrchestrator {
   VoiceOrchestrator(this._input, this._output, this._chat) {
     _input.onPartial = (t) {
       _lastPartial = t;
+      // 開口了：改成「講完停頓多久算一句」，倒數拿掉
+      if (t.trim().isNotEmpty && !_bargeWatching) listenCountdown.value = null;
       // AI 講話中聽到的大多是喇叭回音：只拿來找關鍵字，不顯示
       if (_bargeWatching) {
         _onBargePartial(t);
@@ -180,6 +188,20 @@ class VoiceOrchestrator {
     await _output.stop();
     final deadline = DateTime.now().add(Duration(seconds: settings.idleSeconds));
     onRecordingChanged?.call(true);
+    // 倒數：剩幾秒沒開口就暫停（開口後就不顯示）
+    void tick() {
+      if (_lastPartial.trim().isNotEmpty) {
+        listenCountdown.value = null;
+        return;
+      }
+      final ms = deadline.difference(DateTime.now()).inMilliseconds;
+      listenCountdown.value = ms <= 0 ? 0 : (ms / 1000).ceil();
+    }
+
+    _lastPartial = '';
+    tick();
+    _countdownTimer?.cancel();
+    _countdownTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => tick());
     try {
       while (true) {
         _lastPartial = '';
@@ -201,6 +223,9 @@ class VoiceOrchestrator {
         if (_loopStopped) return null;
       }
     } finally {
+      _countdownTimer?.cancel();
+      _countdownTimer = null;
+      listenCountdown.value = null;
       onMicLevel?.call(0);
       onRecordingChanged?.call(false);
     }

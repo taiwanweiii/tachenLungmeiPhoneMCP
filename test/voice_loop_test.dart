@@ -153,6 +153,28 @@ void main() {
     expect(errors, 0); // 暫停不是錯誤
   });
 
+  test('麥克風旁的倒數：等開口時從設定秒數往下數；開口就不顯示；聽完清掉', () async {
+    late FakeInput input;
+    input = FakeInput([
+      (i) async {
+        await Future<void>.delayed(const Duration(milliseconds: 1200));
+        i.onPartial?.call('我要'); // 開口了
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        return '我要一個 A01';
+      },
+    ]);
+    final seen = <int?>[];
+    final v = make(input, VoiceConversationSettings(idleSeconds: 3, keywords: const []));
+    v.listenCountdown.addListener(() => seen.add(v.listenCountdown.value));
+    await v.startTurn();
+    expect(seen.first, 3);
+    expect(seen.whereType<int>().every((n) => n <= 3 && n >= 1), isTrue);
+    expect(seen.where((n) => n != null).length, greaterThanOrEqualTo(2)); // 有往下數
+    expect(v.listenCountdown.value, isNull); // 聽完清掉
+    final iSpeak = seen.indexOf(null);
+    expect(iSpeak, greaterThan(0)); // 開口後變成不顯示
+  });
+
   test('AI 講完後系統自己提早停掉（沒聽到）：還沒到設定的秒數就接著聽，不暫停', () async {
     // 第一次開始聽：使用者講話；AI 回覆後的那次聽：系統兩次馬上回「沒聽到」，第三次才聽到
     final input = FakeInput([
